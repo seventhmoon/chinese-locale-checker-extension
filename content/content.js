@@ -96,10 +96,35 @@
     return Array.isArray(settings.disabledHosts) && settings.disabledHosts.includes(host);
   }
 
+  const SENSITIVE_AUTOCOMPLETE_RE =
+    /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
+  const MAX_INLINE_TEXT_LENGTH = 30000;
+  const MAX_INLINE_UNDERLINES = 250;
+
+  function isSensitiveField(el) {
+    const ac = el.getAttribute?.('autocomplete') || '';
+    if (ac && SENSITIVE_AUTOCOMPLETE_RE.test(ac)) return true;
+    if (
+      el.hasAttribute?.('data-1p-ignore') ||
+      el.hasAttribute?.('data-lpignore') ||
+      el.hasAttribute?.('data-bwignore')
+    ) {
+      return true;
+    }
+    try {
+      const sec = getComputedStyle(el).webkitTextSecurity;
+      if (sec && sec !== 'none') return true;
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
   function isEditableElement(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
     if (el.closest?.('#corrector-ai-shadow-host')) return false;
     if (el.getAttribute?.('data-corrector-ai-ignore') === 'true') return false;
+    if (isSensitiveField(el)) return false;
 
     const tag = el.tagName;
     if (tag === 'TEXTAREA') {
@@ -845,13 +870,14 @@
     pillBtn.className = pillClass;
     pillBtn.innerHTML = pillHtml;
 
-    // 2. Render inline underlines
+    // 2. Render inline underlines (capped at MAX_INLINE_UNDERLINES to prevent DOM DoS)
     underlineLayer.innerHTML = '';
     if (settings.showInlineUnderlines && findings.length > 0) {
+      const cappedFindings = findings.slice(0, MAX_INLINE_UNDERLINES);
       const boxes =
         activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT'
-          ? computeInputRects(activeEl, currentText, findings)
-          : computeContentEditableRects(activeEl, findings);
+          ? computeInputRects(activeEl, currentText, cappedFindings)
+          : computeContentEditableRects(activeEl, cappedFindings);
 
       for (const box of boxes) {
         const div = document.createElement('div');
@@ -911,7 +937,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function getSuggestionOptionsLocal(suggestion) {
@@ -1297,7 +1324,8 @@
       hideAllUI();
       return;
     }
-    const text = getFieldText(activeEl);
+    const rawText = getFieldText(activeEl);
+    const text = rawText.length > MAX_INLINE_TEXT_LENGTH ? rawText.slice(0, MAX_INLINE_TEXT_LENGTH) : rawText;
     currentText = text;
     if (!CJK_RE.test(text)) {
       ruleFindings = [];

@@ -141,3 +141,48 @@ test('icons and Chrome Web Store promo assets match exact dimensions and RGB col
   }
 });
 
+test('security audit: zero leaked API keys or credentials and anti-fingerprinting enabled', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'manifest.json'), 'utf8'));
+  for (const war of manifest.web_accessible_resources || []) {
+    assert.equal(war.use_dynamic_url, true, 'web_accessible_resources must set use_dynamic_url: true');
+  }
+
+  const allTextFiles = walkFiles(REPO_ROOT, ['.js', '.mjs', '.json', '.html', '.css', '.md', '.sh', '.yml']);
+  const secretPatterns = [
+    /\bAIza[0-9A-Za-z_-]{35}\b/,
+    /\bsk-[A-Za-z0-9]{20,}\b/,
+    /\bgh[pousr]_[A-Za-z0-9]{30,}\b/,
+    /\bgithub_pat_[A-Za-z0-9_]{30,}\b/,
+    /\bglpat-[A-Za-z0-9_-]{20,}\b/,
+    /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/,
+    /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/
+  ];
+
+  for (const file of allTextFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const pat of secretPatterns) {
+      assert.equal(
+        pat.test(content),
+        false,
+        `Potential secret pattern ${pat} detected in ${path.relative(REPO_ROOT, file)}`
+      );
+    }
+  }
+
+  // Verify settings schema whitelisting rejects unexpected keys and invalid enum values
+  const { mergeSettings } = await import('../core/settings.js');
+  const polluted = mergeSettings({
+    enabled: 'not-a-bool',
+    profile: '<script>alert(1)</script>',
+    standard: 'evil',
+    arbitraryInjectedKey: 'should-be-dropped',
+    disabledCategories: ['kanji_bleed', 'unknown_cat']
+  });
+  assert.equal(polluted.enabled, true);
+  assert.equal(polluted.profile, 'zh-Hant-HK');
+  assert.equal(polluted.standard, 'ui');
+  assert.equal('arbitraryInjectedKey' in polluted, false);
+  assert.deepEqual(polluted.disabledCategories, ['kanji_bleed']);
+});
+
+

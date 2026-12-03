@@ -10,8 +10,9 @@ import { loadBundledShards } from '../core/shards-loader.js';
 
 const nano = new GeminiNanoManager(globalThis);
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.target !== 'offscreen') return false;
+  if (sender?.id !== chrome.runtime.id) return false;
 
   (async () => {
     try {

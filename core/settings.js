@@ -78,13 +78,42 @@ export const DEFAULT_SETTINGS = {
   ignoredTerms: []
 };
 
+const VALID_PROFILES = new Set(SUPPORTED_PROFILES.map((p) => p.id));
+const VALID_STANDARDS = new Set(['ui', 'official']);
+const VALID_REGISTERS = new Set(['auto', 'formal_swc', 'colloquial_yue']);
+const VALID_NANO_MODES = new Set(['auto', 'manual']);
+const VALID_CATEGORIES = new Set(RULE_CATEGORIES.map((c) => c.id));
+
+function sanitizeStringList(arr, maxItems = 500, maxLen = 128) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed && trimmed.length <= maxLen) {
+        out.push(trimmed);
+        if (out.length >= maxItems) break;
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
 export function mergeSettings(stored = {}) {
+  const s = stored && typeof stored === 'object' ? stored : {};
   return {
-    ...DEFAULT_SETTINGS,
-    ...stored,
-    disabledCategories: Array.isArray(stored.disabledCategories) ? stored.disabledCategories : [],
-    disabledHosts: Array.isArray(stored.disabledHosts) ? stored.disabledHosts : [],
-    ignoredTerms: Array.isArray(stored.ignoredTerms) ? stored.ignoredTerms : []
+    enabled: typeof s.enabled === 'boolean' ? s.enabled : DEFAULT_SETTINGS.enabled,
+    profile: VALID_PROFILES.has(s.profile) ? s.profile : DEFAULT_SETTINGS.profile,
+    standard: VALID_STANDARDS.has(s.standard) ? s.standard : DEFAULT_SETTINGS.standard,
+    register: VALID_REGISTERS.has(s.register) ? s.register : DEFAULT_SETTINGS.register,
+    useGeminiNano: typeof s.useGeminiNano === 'boolean' ? s.useGeminiNano : DEFAULT_SETTINGS.useGeminiNano,
+    nanoTriggerMode: VALID_NANO_MODES.has(s.nanoTriggerMode) ? s.nanoTriggerMode : DEFAULT_SETTINGS.nanoTriggerMode,
+    showAdvisories: typeof s.showAdvisories === 'boolean' ? s.showAdvisories : DEFAULT_SETTINGS.showAdvisories,
+    showInlineUnderlines:
+      typeof s.showInlineUnderlines === 'boolean' ? s.showInlineUnderlines : DEFAULT_SETTINGS.showInlineUnderlines,
+    disabledCategories: sanitizeStringList(s.disabledCategories, 50, 64).filter((c) => VALID_CATEGORIES.has(c)),
+    disabledHosts: sanitizeStringList(s.disabledHosts, 500, 253),
+    ignoredTerms: sanitizeStringList(s.ignoredTerms, 1000, 64)
   };
 }
 

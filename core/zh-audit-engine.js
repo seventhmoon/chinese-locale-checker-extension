@@ -116,9 +116,9 @@ export const HK_EDB_SHARED_WITH_HANS = new Set([
 ]);
 
 const PLACEHOLDER_PATTERNS = [
-  /<xliff:g\b[^>]*>[\s\S]*?<\/xliff:g>/g,
-  /<ph\b[^>]*>[\s\S]*?<\/ph>/g,
-  /<[^>]+>/g,
+  /<xliff:g\b[^<>]*>[\s\S]*?<\/xliff:g>/g,
+  /<ph\b[^<>]*>[\s\S]*?<\/ph>/g,
+  /<[^<>]+>/g,
   /%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?[sdifFeEgGxXoOcpaA%]/g,
   /\{\{[^{}\n]+\}\}/g,
   /\{[A-Za-z0-9_., :#/-]+\}/g,
@@ -126,11 +126,12 @@ const PLACEHOLDER_PATTERNS = [
   /\\[nrt"'\\]/g
 ];
 
+const KANA_HANGUL_QUICK_RE = /[\u3040-\u30ff\uac00-\ud7af]/;
 const KANA_HANGUL_SPAN_PATTERNS = [
-  /\[[^\]]*[\u3040-\u30ff\uac00-\ud7af][^\]]*\]/g,
-  /「[^」]*[\u3040-\u30ff\uac00-\ud7af][^」]*」/g,
-  /『[^』]*[\u3040-\u30ff\uac00-\ud7af][^』]*』/g,
-  /[\u3040-\u30ff\u4e00-\u9fff]*[\u3040-\u30ff\uac00-\ud7af][\u3040-\u30ff\uac00-\ud7af\u4e00-\u9fff]*/g
+  /\[[^\[\]]*[\u3040-\u30ff\uac00-\ud7af][^\[\]]*\]/g,
+  /「[^「」]*[\u3040-\u30ff\uac00-\ud7af][^「」]*」/g,
+  /『[^『』]*[\u3040-\u30ff\uac00-\ud7af][^『』]*』/g,
+  /(?<![\u3040-\u30ff\uac00-\ud7af\u4e00-\u9fff])[\u4e00-\u9fff]*[\u3040-\u30ff\uac00-\ud7af][\u3040-\u30ff\uac00-\ud7af\u4e00-\u9fff]*/g
 ];
 
 export const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u{20000}-\u{2ceaf}]/u;
@@ -288,7 +289,9 @@ export function auditText(text, options = {}, shards) {
     work = maskSpans(work, [/```[\s\S]*?```/g, /`[^`\n]+`/g]);
   }
   work = maskSpans(work, PLACEHOLDER_PATTERNS);
-  work = maskSpans(work, KANA_HANGUL_SPAN_PATTERNS);
+  if (KANA_HANGUL_QUICK_RE.test(work)) {
+    work = maskSpans(work, KANA_HANGUL_SPAN_PATTERNS);
+  }
 
   // Carve-outs preserved across orthography/lexicon checks
   const carveoutLiterals = [];

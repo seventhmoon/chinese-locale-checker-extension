@@ -506,6 +506,35 @@ test(
       );
       assert.equal(hiddenAfterBlur, true);
 
+      // 6e. Security E2E: revealed password / OTP fields must NEVER be inspected,
+      // and static extension-ID fetch from page MAIN world must be blocked by use_dynamic_url!
+      const securityChecks = await cdp.evalInSession(
+        pageSession,
+        `(async () => {
+          const pwRevealed = document.createElement('input');
+          pwRevealed.type = 'text';
+          pwRevealed.setAttribute('autocomplete', 'current-password');
+          pwRevealed.style.cssText = 'width:300px;height:36px;';
+          pwRevealed.value = '請更新軟體與緩存密碼';
+          document.body.appendChild(pwRevealed);
+          pwRevealed.focus();
+          pwRevealed.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 250));
+          const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
+          const pillVisibleOnPassword = sr?.querySelector('.zh-pill')?.style.display !== 'none';
+
+          let staticIdBlocked = false;
+          try {
+            await fetch('chrome-extension://${extId}/core/zh-audit-engine.js');
+          } catch {
+            staticIdBlocked = true;
+          }
+          return { pillVisibleOnPassword, staticIdBlocked };
+        })()`
+      );
+      assert.equal(securityChecks.pillVisibleOnPassword, false, 'Revealed password field must never be inspected');
+      assert.equal(securityChecks.staticIdBlocked, true, 'Static extension-ID probing from page must be blocked by use_dynamic_url');
+
       // 7. Assert zero uncaught runtime exceptions across Popup, Side Panel, and Content Script!
       assert.deepEqual(runtimeExceptions, [], 'Expected zero uncaught runtime exceptions in Chrome');
     } finally {
