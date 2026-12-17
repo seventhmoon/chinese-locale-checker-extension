@@ -199,6 +199,7 @@ test(
                 title: document.querySelector('.brand-title')?.textContent?.trim(),
                 profileCount: sel.options.length,
                 selectedProfile: sel.value,
+                standardButtons: document.querySelectorAll('[data-standard]').length,
                 nanoBadge
               };
             })()`
@@ -208,6 +209,7 @@ test(
       assert.equal(popupInfo.title, 'Corrector Ai');
       assert.equal(popupInfo.profileCount, 7);
       assert.equal(popupInfo.selectedProfile, 'zh-Hant-HK');
+      assert.equal(popupInfo.standardButtons, 0, 'Normative Standard toggle must be removed from popup');
       assert.ok(['Ready', 'Downloadable', 'Downloading…', 'Unavailable'].includes(popupInfo.nanoBadge));
 
       // 5. Test Side Panel Workbench in Real Chrome
@@ -233,10 +235,17 @@ test(
       const workbenchCheck = await cdp.evalInSession(
         spSession,
         `(() => {
+          const hasRemovedStandardSelects = Boolean(
+            document.getElementById('chk-standard') ||
+            document.getElementById('loc-standard') ||
+            document.getElementById('gloss-standard')
+          );
           document.getElementById('btn-load-sample').click();
           const beforeCount = document.querySelectorAll('#chk-results .card').length;
           document.getElementById('btn-fix-all').click();
           const afterSummary = document.getElementById('chk-summary').textContent;
+          const afterValue = document.getElementById('chk-input').value;
+          const fixAllDisabled = document.getElementById('btn-fix-all').disabled;
 
           // Localizer tab
           document.getElementById('btn-loc-sample').click();
@@ -249,11 +258,24 @@ test(
           glossInput.dispatchEvent(new Event('input', { bubbles: true }));
           const glossText = document.getElementById('gloss-results').textContent;
 
-          return { beforeCount, afterSummary, localeCards, carveoutText, glossText };
+          return {
+            hasRemovedStandardSelects,
+            beforeCount,
+            afterSummary,
+            afterValue,
+            fixAllDisabled,
+            localeCards,
+            carveoutText,
+            glossText
+          };
         })()`
       );
-      assert.ok(workbenchCheck.beforeCount >= 5, 'Sample should flag multiple defects');
-      assert.ok(workbenchCheck.afterSummary.includes('Clean'), `Expected clean summary, got ${workbenchCheck.afterSummary}`);
+      assert.equal(workbenchCheck.hasRemovedStandardSelects, false, 'Standard selects must be removed from Side Panel');
+      assert.ok(workbenchCheck.beforeCount >= 8, 'Sample should flag multiple defects in official mode');
+      assert.equal(workbenchCheck.afterSummary, '0 certain • 1 advisory/AI', 'Only 群 -> 羣 advisory should remain after Fix All Certain');
+      assert.equal(workbenchCheck.fixAllDisabled, true, 'Fix All Certain button disables once 0 certain remain');
+      assert.ok(workbenchCheck.afterValue.includes('賬戶群組完成身分驗證'), '帳戶->賬戶 and 身份->身分 fixed while 群組 is preserved');
+      assert.ok(workbenchCheck.afterValue.endsWith('載入中……'), 'Single ellipsis fixed to clreq ……');
       assert.equal(workbenchCheck.localeCards, 6);
       assert.ok(workbenchCheck.carveoutText.includes('中環荷里活道'));
       assert.ok(workbenchCheck.glossText.includes('亚细安') && workbenchCheck.glossText.includes('東協'));
@@ -376,9 +398,7 @@ test(
       assert.ok(inputFixed.inputEvents >= 1, 'Expected native input event on replacement');
       assert.equal(
         inputFixed.value,
-        '請確認訂單確認及含稅價格式' === inputFixed.value
-          ? inputFixed.value
-          : '請確認訂單確認及含稅價格，點擊載入並檢查數值與黑色步數，截至今日必須完成註冊，請稍候！'
+        '請確認訂單確認及含稅價格，點擊載入並檢查數值與黑色步數，截至今日必須完成註冊，請稍候！'
       );
 
       await waitFor(
@@ -390,7 +410,8 @@ test(
         { label: '<input> clean pill state after Fix All' }
       );
 
-      // 6b. Focus multi-line <textarea id="f-textarea"> and switch standard from UI -> Official live in popover!
+      // 6b. Focus multi-line <textarea id="f-textarea">, verify single profile selector in popover,
+      // live profile switching (zh-Hant-HK -> yue-Hant-HK -> zh-Hant-HK), and advisory preservation on Fix All!
       await cdp.evalInSession(
         pageSession,
         `(() => {
@@ -400,45 +421,76 @@ test(
         })()`
       );
 
-      const taUiCount = await waitFor(
+      const taHkAudit = await waitFor(
         async () =>
           cdp.evalInSession(
             pageSession,
             `(() => {
               const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
               const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
-              return cnt > 0 ? cnt : null;
+              const advUls = sr?.querySelectorAll('.zh-ul-advisory')?.length || 0;
+              return cnt >= 10 && advUls >= 1 ? { cnt, advUls } : null;
             })()`
           ),
-        { label: '<textarea> UI standard count' }
+        { label: '<textarea> zh-Hant-HK official audit with advisory underline' }
       );
+      assert.ok(taHkAudit.advUls >= 1, 'Expected amber advisory underline on 群 in zh-Hant-HK');
 
-      // Switch standard select inside popover to 'official' -> HK EDB rules (帳戶->賬戶, 群->羣, 身份->身分) should increase count!
-      await cdp.evalInSession(
+      // Open popover -> verify only 1 <select> (profile) exists -> switch to yue-Hant-HK live!
+      const selectCount = await cdp.evalInSession(
         pageSession,
         `(() => {
           const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
           sr.querySelector('.zh-pill').click();
           const selects = sr.querySelectorAll('.zh-select');
-          const stdSelect = selects[1];
-          stdSelect.value = 'official';
-          stdSelect.dispatchEvent(new Event('change', { bubbles: true }));
+          selects[0].value = 'yue-Hant-HK';
+          selects[0].dispatchEvent(new Event('change', { bubbles: true }));
+          return selects.length;
         })()`
       );
+      assert.equal(selectCount, 1, 'Popover toolbar must have only the profile selector (no standard selector)');
 
-      const taOfficialCount = await waitFor(
+      await waitFor(
         async () =>
           cdp.evalInSession(
             pageSession,
             `(() => {
               const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
               const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
-              return cnt > ${taUiCount} ? cnt : null;
+              return cnt > 0 && cnt < ${taHkAudit.cnt} ? cnt : null;
             })()`
           ),
-        { label: '<textarea> Official HK EDB standard increased defect count' }
+        { label: '<textarea> yue-Hant-HK profile switch updated defect count' }
       );
-      assert.ok(taOfficialCount > taUiCount);
+
+      // Switch back to zh-Hant-HK and click Fix All -> verify 帳戶->賬戶 and 身份->身分 fixed while 群組 & 香港身份證 stay intact!
+      await cdp.evalInSession(
+        pageSession,
+        `(() => {
+          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
+          const profileSelect = sr.querySelector('.zh-select');
+          profileSelect.value = 'zh-Hant-HK';
+          profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`
+      );
+      await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `Number(document.getElementById('corrector-ai-shadow-host')?.shadowRoot?.querySelector('.zh-pill-count')?.textContent || 0) === ${taHkAudit.cnt}`
+          ),
+        { label: '<textarea> restored zh-Hant-HK defect count' }
+      );
+      const taFixedVal = await cdp.evalInSession(
+        pageSession,
+        `(() => {
+          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
+          sr.querySelector('.zh-btn-primary').click();
+          return document.getElementById('f-textarea').value;
+        })()`
+      );
+      assert.ok(taFixedVal.includes('系統賬戶群組完成身分驗證'), 'Fix All repairs 賬戶 & 身分 while preserving 群組');
+      assert.ok(taFixedVal.includes('香港身份證'), 'Statutory 香港身份證 carve-out preserved');
 
       // 6c. Focus <div contenteditable="true" id="f-ce">, verify embedded contenteditable="false" chip is untouched on Fix All!
       await cdp.evalInSession(

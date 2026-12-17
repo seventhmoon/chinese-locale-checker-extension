@@ -72,10 +72,6 @@ function renderSettingsUI() {
   elUnderlines.checked = currentSettings.showInlineUnderlines;
   elAdvisories.checked = currentSettings.showAdvisories;
 
-  document.querySelectorAll('[data-standard]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.standard === currentSettings.standard);
-  });
-
   document.querySelectorAll('[data-nano-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.nanoMode === currentSettings.nanoTriggerMode);
   });
@@ -167,13 +163,6 @@ async function init() {
 
   elRegister.addEventListener('change', async () => {
     currentSettings = await saveSettings({ register: elRegister.value });
-  });
-
-  document.querySelectorAll('[data-standard]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      currentSettings = await saveSettings({ standard: btn.dataset.standard });
-      renderSettingsUI();
-    });
   });
 
   document.querySelectorAll('[data-nano-mode]').forEach((btn) => {

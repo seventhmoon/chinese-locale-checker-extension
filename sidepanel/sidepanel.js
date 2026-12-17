@@ -19,7 +19,6 @@ let lastNanoFindings = [];
 
 // DOM refs
 const chkProfile = document.getElementById('chk-profile');
-const chkStandard = document.getElementById('chk-standard');
 const chkInput = document.getElementById('chk-input');
 const btnFixAll = document.getElementById('btn-fix-all');
 const btnNanoCheck = document.getElementById('btn-nano-check');
@@ -30,7 +29,6 @@ const chkSummary = document.getElementById('chk-summary');
 const chkNanoStatus = document.getElementById('chk-nano-status');
 const chkResults = document.getElementById('chk-results');
 
-const locStandard = document.getElementById('loc-standard');
 const locInput = document.getElementById('loc-input');
 const btnLocSample = document.getElementById('btn-loc-sample');
 const btnRunLocalize = document.getElementById('btn-run-localize');
@@ -38,7 +36,6 @@ const locCarveouts = document.getElementById('loc-carveouts');
 const locOutputs = document.getElementById('loc-outputs');
 
 const glossQuery = document.getElementById('gloss-query');
-const glossStandard = document.getElementById('gloss-standard');
 const glossResults = document.getElementById('gloss-results');
 
 const dictInput = document.getElementById('dict-input');
@@ -82,7 +79,7 @@ function runCheckerAudit() {
     {
       ...settings,
       profile: chkProfile.value,
-      standard: chkStandard.value
+      standard: 'official'
     },
     shards
   );
@@ -98,7 +95,7 @@ function renderCheckerResults() {
   btnFixAll.textContent = certainCount > 0 ? `Fix All Certain (${certainCount})` : 'Fix All Certain';
 
   if (all.length === 0) {
-    chkSummary.textContent = `✓ Clean for ${chkProfile.value} (${chkStandard.value})`;
+    chkSummary.textContent = `✓ Clean for ${chkProfile.value}`;
     chkResults.innerHTML = `<div class="empty-state">No issues detected for <strong>${escapeHtml(chkProfile.value)}</strong>.</div>`;
     return;
   }
@@ -172,7 +169,7 @@ async function runNanoCheckInWorkbench() {
     const opts = {
       profile: chkProfile.value,
       register,
-      standard: chkStandard.value,
+      standard: 'official',
       ignoredTerms: settings.ignoredTerms
     };
 
@@ -219,7 +216,7 @@ async function runNanoPolishInWorkbench() {
     const opts = {
       profile: chkProfile.value,
       register,
-      standard: chkStandard.value
+      standard: 'official'
     };
 
     let res;
@@ -257,7 +254,7 @@ function runLocalizer() {
   }
 
   const targets = ['zh-Hant-HK', 'zh-Hant-MO', 'zh-Hant-TW', 'zh-Hans-CN', 'zh-Hans-SG', 'zh-Hans-MY'];
-  const res = localizeText(src, targets, locStandard.value, shards);
+  const res = localizeText(src, targets, 'official', shards);
 
   if (res.preserved_carveouts.length > 0) {
     const spans = res.preserved_carveouts.map((c) => `「${escapeHtml(c.span)}」 (${escapeHtml(c.type)})`).join('、');
@@ -294,7 +291,7 @@ function runGlossarySearch() {
     return;
   }
 
-  const matches = lookupTerms(q, glossStandard.value, shards);
+  const matches = lookupTerms(q, 'official', shards);
   if (matches.length === 0) {
     glossResults.innerHTML = `<div class="empty-state">No bundled glossary entry matched "${escapeHtml(q)}".</div>`;
     return;
@@ -377,8 +374,6 @@ async function init() {
     chkProfile.appendChild(opt);
   }
   chkProfile.value = settings.profile;
-  chkStandard.value = settings.standard;
-  locStandard.value = settings.standard;
 
   renderDictionary();
   runGlossarySearch();
@@ -389,10 +384,6 @@ async function init() {
     runCheckerAudit();
   });
   chkProfile.addEventListener('change', () => {
-    lastNanoFindings = [];
-    runCheckerAudit();
-  });
-  chkStandard.addEventListener('change', () => {
     lastNanoFindings = [];
     runCheckerAudit();
   });
@@ -409,7 +400,7 @@ async function init() {
 
   btnLoadSample.addEventListener('click', () => {
     chkInput.value =
-      '請在系統帳戶群組完成身份驗證，並確認注文確認及税込価格。截止今日必需完成注冊，請稍後！載入中……';
+      '請在系統帳戶群組完成身份驗證，並確認注文確認及税込価格。截止今日必需完成注冊，請稍後！載入中…';
     lastNanoFindings = [];
     runCheckerAudit();
   });
@@ -427,10 +418,8 @@ async function init() {
     runLocalizer();
   });
   btnRunLocalize.addEventListener('click', runLocalizer);
-  locStandard.addEventListener('change', runLocalizer);
 
   glossQuery.addEventListener('input', runGlossarySearch);
-  glossStandard.addEventListener('change', runGlossarySearch);
   document.querySelectorAll('[data-quick-term]').forEach((btn) => {
     btn.addEventListener('click', () => {
       glossQuery.value = btn.dataset.quickTerm;

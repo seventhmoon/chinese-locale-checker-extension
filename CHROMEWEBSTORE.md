@@ -25,9 +25,9 @@ Everything required to publish **Corrector Ai — Chinese & Cantonese Checker** 
 ```text
 Corrector Ai is a 100% local, privacy-first Chinese & Cantonese orthography, regional lexicon, and grammar checker for web text fields — with optional on-device Gemini Nano AI built into Chrome.
 
-Unlike generic spell checkers that treat Chinese as a simple zh-CN vs. zh-TW toggle, Corrector Ai checks your writing across four independent linguistic axes:
+Unlike generic spell checkers that treat Chinese as a simple zh-CN vs. zh-TW toggle, Corrector Ai checks your writing across regional orthography, lexicon, and register:
 • 7 Regional BCP-47 Profiles: Hong Kong Traditional (zh-Hant-HK), Hong Kong Written Cantonese (yue-Hant-HK), Macau Traditional (zh-Hant-MO), Taiwan Traditional (zh-Hant-TW), Mainland China Simplified (zh-Hans-CN), Singapore Simplified (zh-Hans-SG), and Malaysia Simplified (zh-Hans-MY).
-• Normative Standards: Switch between Commercial UI Style Guides (single ellipsis …, HK commercial 帳戶/群組/身份驗證, conventional Cantonese 俾/哂) and Official / Educational Authorities (HK EDB 賬戶/羣組/身分/着 vs 著, TW MoE 計畫/澈底, LSHK Jyutping 正字 畀/晒/下/而家/噉樣, W3C clreq ……).
+• Official Regional Authorities + Smart Advisories: Checks against HK EDB (賬戶/身分/裏/温/枱/着 vs 著), TW MoE (帳戶/裡/溫/檯/計畫/澈底), PRC TGH, LSHK Jyutping 粵文正字 (畀/晒/下/而家/噉樣), and W3C clreq (……) — while surfacing archaic textbook-only variants (群→羣, 衛→衞, 麵→麪) as non-intrusive amber advisories so "Fix All" keeps everyday HK words like 群組, 衛生, and 麵包 natural.
 • Written Registers: Standard Written Chinese (書面語) vs. Written Cantonese (粵文), including Cantonese leak and syntactic calque detection (走先, 好過預期, 給一份報告我).
 
 WHAT IT CATCHES INSTANTLY (OFFLINE):
@@ -78,7 +78,7 @@ All assets in `promo/` are rendered as 24-bit RGB PNG (no alpha channel) at exac
 
 | Permission | Type | Exact Justification for Chrome Web Store Reviewers |
 | :--- | :--- | :--- |
-| `storage` | `permissions` | Stores user preferences (selected BCP-47 profile, UI vs. Official standard, Gemini Nano opt-in toggle, per-site paused hostnames, and personal ignored words) strictly locally in `chrome.storage.local`. |
+| `storage` | `permissions` | Stores user preferences (selected BCP-47 profile, written register, Gemini Nano opt-in toggle, per-site paused hostnames, and personal ignored words) strictly locally in `chrome.storage.local`. |
 | `activeTab` | `permissions` | Reads only the hostname of the currently active tab when the user clicks the extension toolbar icon, enabling the per-site "Pause / Resume on site" toggle without requesting broad `tabs` permission. |
 | `contextMenus` | `permissions` | Adds right-click context menu items ("Check Chinese / Cantonese with Corrector Ai" and "Open Corrector Ai Workbench") on selected or editable text so users can inspect highlighted text in the Side Panel. |
 | `sidePanel` | `permissions` | Provides the docked Corrector Ai Workbench (Checker Playground, Multi-Locale Localizer, Offline Glossary, and Ignored Words manager) alongside web pages. |

@@ -9,11 +9,11 @@ A **100% local, zero-cloud** Manifest V3 Chrome extension for real-time **Chines
 - **Grammarly / LanguageTool-Style In-Page Checking**:
   - Works on `<textarea>`, text `<input>`, and rich `contenteditable` editors (Gmail, Notion, GitHub, Reddit, X, Threads, LinkedIn, etc.).
   - Renders non-destructive colored inline underlines inside an isolated **Shadow DOM** overlay (**red** = certain orthography/lexicon defect, **amber** = context-dependent advisory, **violet dotted** = on-device Gemini Nano contextual suggestion).
-  - Floating corner status pill (`正 ✓` / issue count) with 1-click **Fix All (Certain)**, profile/standard quick-switcher, and hover/click suggestion cards.
+  - Floating corner status pill (`正 ✓` / issue count) with 1-click **Fix All (Certain)**, profile quick-switcher, and hover/click suggestion cards.
   - **IME-safe**: pauses checks during active Cangjie / Quick / Pinyin / Zhuyin / Jyutping composition (`compositionstart`/`compositionend`).
 - **4-Axis Chinese & Cantonese Rule Engine (Instant, Offline)**:
   - **7 BCP-47 Profiles**: `zh-Hant-HK`, `yue-Hant-HK`, `zh-Hant-MO`, `zh-Hant-TW`, `zh-Hans-CN`, `zh-Hans-SG`, `zh-Hans-MY`.
-  - **Normative Standards**: Switch between **UI / Commercial** (`…`, HK commercial `帳戶`/`群組`/`身份驗證`, conventional Cantonese `俾`/`哂`/`試吓`) and **Official / Educational** (`……`, HK EDB `賬戶`/`羣組`/`身分`/`着` vs `著`, TW MoE `計畫`/`澈底`, strict LSHK Jyutping `正字` `畀`/`晒`/`下`/`而家`/`噉樣`).
+  - **Official Regional Orthography + Smart Textbook Advisories**: Enforces official regional authorities (`……` W3C clreq ellipsis, HK EDB `賬戶`/`身分`/`裏`/`温`/`枱`/`着` vs `著`, TW MoE `帳戶`/`裡`/`溫`/`檯`/`計畫`/`澈底`, PRC TGH, and LSHK Jyutping `正字` `畀`/`晒`/`下`/`而家`/`噉樣`), while surfacing archaic textbook-only HK variants (`群 → 羣`, `衛 → 衞`, `麵 → 麪`) as gentle **amber advisories** so 1-click **Fix All** never overwrites everyday words like `群組`, `衛生`, or `麵包`.
   - **Checks Included**: Japanese Kanji / Shinjitai / Kokuji bleed (`値`/`歩`/`黒`/`税込`/`読込`/`注文確認`/`の`), 1-to-many `Hans → Hant` conversion traps (`發`/`髮`, `後`/`后`, `乾`/`幹`/`干`, `復`/`複`, `歷`/`曆`, `請稍候`), collocations (`迫`/`逼`, `截至`/`截止`, `必須`/`必需`, `登入`/`登陸`, `您們`), regional vocabulary (`軟件`/`軟體`, `記憶體`/`内存`, `快取`/`缓存`, `的士`/`計程車`), official statutory/toponym translations (`私隱政策`/`隱私權政策`, `東盟`/`東協`/`亚细安`), and formal SWC Cantonese leaks & syntactic calques (`走先`, `好過預期`, `給一份報告我`).
   - **Protected Carve-Outs**: Automatically protects domestic agency titles (`香港個人資料（私隱）專員公署`), local streets (`中環荷里活道`), statutory names (`香港身份證`), book/statute titles (`《…》`), culinary homographs (`冰糖燉雪梨`), Kana/Hangul spans, and placeholders (`%1$s`, `{var}`).
 - **Optional On-Device Gemini Nano AI (Chrome Built-in AI)**:

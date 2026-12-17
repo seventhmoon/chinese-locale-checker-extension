@@ -169,7 +169,7 @@ test('security audit: zero leaked API keys or credentials and anti-fingerprintin
     }
   }
 
-  // Verify settings schema whitelisting rejects unexpected keys and invalid enum values
+  // Verify settings schema whitelisting rejects unexpected keys (including legacy standard) and invalid enum values
   const { mergeSettings } = await import('../core/settings.js');
   const polluted = mergeSettings({
     enabled: 'not-a-bool',
@@ -180,9 +180,16 @@ test('security audit: zero leaked API keys or credentials and anti-fingerprintin
   });
   assert.equal(polluted.enabled, true);
   assert.equal(polluted.profile, 'zh-Hant-HK');
-  assert.equal(polluted.standard, 'ui');
+  assert.equal('standard' in polluted, false);
   assert.equal('arbitraryInjectedKey' in polluted, false);
   assert.deepEqual(polluted.disabledCategories, ['kanji_bleed']);
+
+  // Verify user-facing UI surfaces do not expose the removed Normative Standard switcher
+  for (const relUi of ['popup/popup.html', 'sidepanel/sidepanel.html', 'content/content.js']) {
+    const uiSrc = fs.readFileSync(path.join(REPO_ROOT, relUi), 'utf8');
+    assert.equal(/UI \/ Commercial/i.test(uiSrc), false, `${relUi} must not expose UI / Commercial switcher`);
+    assert.equal(/data-standard/i.test(uiSrc), false, `${relUi} must not contain data-standard controls`);
+  }
 });
 
 

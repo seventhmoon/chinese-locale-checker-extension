@@ -204,7 +204,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const result = localizeText(
             message.text || '',
             message.targetProfiles || ['zh-Hant-HK', 'zh-Hant-TW', 'zh-Hans-CN', 'zh-Hans-SG', 'zh-Hans-MY'],
-            message.standard || 'ui',
+            message.standard || 'official',
             shards
           );
           sendResponse({ ok: true, result });
@@ -230,7 +230,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const options = {
             profile: message.options?.profile || settings.profile,
             register: message.options?.register || settings.register,
-            standard: message.options?.standard || settings.standard,
+            standard: message.options?.standard || 'official',
             ignoredTerms: settings.ignoredTerms
           };
           const res = await runNanoAudit(
@@ -246,7 +246,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const options = {
             profile: message.options?.profile || settings.profile,
             register: message.options?.register || settings.register,
-            standard: message.options?.standard || settings.standard
+            standard: message.options?.standard || 'official'
           };
           const res = await runNanoPolish(message.text || '', options);
           sendResponse(res);

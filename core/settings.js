@@ -8,25 +8,25 @@ export const SUPPORTED_PROFILES = [
     id: 'zh-Hant-HK',
     label: '香港繁體 (zh-Hant-HK)',
     shortLabel: 'HK 繁體',
-    description: 'Hong Kong Standard Written Chinese (HK EDB / UI)'
+    description: 'Hong Kong Standard Written Chinese (HK EDB)'
   },
   {
     id: 'yue-Hant-HK',
     label: '香港粵文 (yue-Hant-HK)',
     shortLabel: 'HK 粵文',
-    description: 'Hong Kong Written Cantonese (LSHK / UI)'
+    description: 'Hong Kong Written Cantonese (LSHK 粵文正字)'
   },
   {
     id: 'zh-Hant-MO',
     label: '澳門繁體 (zh-Hant-MO)',
     shortLabel: 'MO 繁體',
-    description: 'Macau Standard Written Chinese (HK EDB / UI)'
+    description: 'Macau Standard Written Chinese (HK EDB)'
   },
   {
     id: 'zh-Hant-TW',
     label: '台灣繁體 (zh-Hant-TW)',
     shortLabel: 'TW 繁體',
-    description: 'Taiwan Traditional Chinese (TW MoE / UI)'
+    description: 'Taiwan Traditional Chinese (TW MoE)'
   },
   {
     id: 'zh-Hans-CN',
@@ -67,7 +67,6 @@ export const RULE_CATEGORIES = [
 export const DEFAULT_SETTINGS = {
   enabled: true,
   profile: 'zh-Hant-HK',
-  standard: 'ui', // 'ui' (commercial) | 'official' (educational)
   register: 'auto', // 'auto' | 'formal_swc' | 'colloquial_yue'
   useGeminiNano: false, // Opt-in local on-device Gemini Nano Prompt API
   nanoTriggerMode: 'auto', // 'auto' (after pause) | 'manual' (button click)
@@ -79,7 +78,6 @@ export const DEFAULT_SETTINGS = {
 };
 
 const VALID_PROFILES = new Set(SUPPORTED_PROFILES.map((p) => p.id));
-const VALID_STANDARDS = new Set(['ui', 'official']);
 const VALID_REGISTERS = new Set(['auto', 'formal_swc', 'colloquial_yue']);
 const VALID_NANO_MODES = new Set(['auto', 'manual']);
 const VALID_CATEGORIES = new Set(RULE_CATEGORIES.map((c) => c.id));
@@ -104,7 +102,6 @@ export function mergeSettings(stored = {}) {
   return {
     enabled: typeof s.enabled === 'boolean' ? s.enabled : DEFAULT_SETTINGS.enabled,
     profile: VALID_PROFILES.has(s.profile) ? s.profile : DEFAULT_SETTINGS.profile,
-    standard: VALID_STANDARDS.has(s.standard) ? s.standard : DEFAULT_SETTINGS.standard,
     register: VALID_REGISTERS.has(s.register) ? s.register : DEFAULT_SETTINGS.register,
     useGeminiNano: typeof s.useGeminiNano === 'boolean' ? s.useGeminiNano : DEFAULT_SETTINGS.useGeminiNano,
     nanoTriggerMode: VALID_NANO_MODES.has(s.nanoTriggerMode) ? s.nanoTriggerMode : DEFAULT_SETTINGS.nanoTriggerMode,

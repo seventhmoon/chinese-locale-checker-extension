@@ -30,7 +30,6 @@
   let settings = {
     enabled: true,
     profile: 'zh-Hant-HK',
-    standard: 'ui',
     register: 'auto',
     useGeminiNano: false,
     nanoTriggerMode: 'auto',
@@ -1084,17 +1083,7 @@
       await updateSettings({ profile: profileSel.value });
     });
 
-    const stdSel = document.createElement('select');
-    stdSel.className = 'zh-select';
-    stdSel.innerHTML = `
-      <option value="ui" ${settings.standard === 'ui' ? 'selected' : ''}>UI / Commercial</option>
-      <option value="official" ${settings.standard === 'official' ? 'selected' : ''}>Official / EDB / MoE</option>
-    `;
-    stdSel.addEventListener('change', async () => {
-      await updateSettings({ standard: stdSel.value });
-    });
-
-    toolbar.append(profileSel, stdSel);
+    toolbar.appendChild(profileSel);
 
     if (certainFindings.length > 0) {
       const fixAllBtn = document.createElement('button');
@@ -1130,7 +1119,7 @@
       empty.className = 'zh-empty';
       empty.innerHTML = `
         <strong>✓ No issues found</strong>
-        <span>Checked against ${escapeHtml(settings.profile)} (${settings.standard === 'ui' ? 'UI' : 'Official'}).</span>
+        <span>Checked against ${escapeHtml(settings.profile)}.</span>
       `;
       body.appendChild(empty);
     } else {
@@ -1391,7 +1380,7 @@
         options: {
           profile: settings.profile,
           register: settings.register,
-          standard: settings.standard
+          standard: 'official'
         },
         existingFindings: ruleFindings
       });

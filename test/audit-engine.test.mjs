@@ -40,44 +40,62 @@ test('resolveProfile resolves canonical profiles and legacy aliases', () => {
   assert.equal(resolveProfile('zh_my', shards), 'zh-Hans-MY');
 });
 
-test('Cantonese UI vs Official standard matches skill parity', () => {
+test('Cantonese defaults to Official LSHK 正字 standard while retaining low-level UI option', () => {
   const sample = '歡迎俾啲意見我哋，唔該哂！載入中……';
 
-  // UI standard: 俾 and 哂 accepted; …… flagged as ELLIPSIS_STYLE_UI
-  const uiFindings = auditText(sample, { profile: 'yue-Hant-HK', standard: 'ui' }, shards);
-  const uiCertainIds = new Set(uiFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => f.rule_id));
-  assert.deepEqual(uiCertainIds, new Set(['ELLIPSIS_STYLE_UI']));
-
-  // Official standard: 俾 -> 畀 and 哂 -> 晒 flagged; …… accepted
-  const offFindings = auditText(sample, { profile: 'yue-Hant-HK', standard: 'official' }, shards);
+  // Default (official): 俾 -> 畀 and 哂 -> 晒 flagged as CERTAIN; …… accepted
+  const defaultFindings = auditText(sample, { profile: 'yue-Hant-HK' }, shards);
   const offMap = Object.fromEntries(
-    offFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+    defaultFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
   );
   assert.equal(offMap['俾'], '畀');
   assert.equal(offMap['哂'], '晒');
   assert.equal(offMap['……'], undefined);
+
+  // Explicit low-level UI mode remains supported for engine callers
+  const uiFindings = auditText(sample, { profile: 'yue-Hant-HK', standard: 'ui' }, shards);
+  const uiCertainIds = new Set(uiFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => f.rule_id));
+  assert.deepEqual(uiCertainIds, new Set(['ELLIPSIS_STYLE_UI']));
 });
 
-test('HK educational/official vs UI standard matches skill parity', () => {
-  const sample = '請在系統帳戶群組完成身份驗證，載入中…';
+test('HK official mode flags core EDB forms as CERTAIN while softening archaic textbook glyphs (群/衛/麵) to advisories', () => {
+  const sample = '請在系統帳戶群組完成身份驗證，注意個人衛生及購買麵包，並檢查這裡的溫度與書檯，載入中…';
 
-  const offFindings = auditText(sample, { profile: 'zh-Hant-HK', standard: 'educational' }, shards);
-  const offMap = Object.fromEntries(
-    offFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+  const findings = auditText(sample, { profile: 'zh-Hant-HK' }, shards);
+  const certainMap = Object.fromEntries(
+    findings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
   );
-  assert.equal(offMap['帳戶'], '賬戶');
-  assert.equal(offMap['群'], '羣');
-  assert.equal(offMap['身份'], '身分');
-  assert.equal(offMap['…'], '……');
+  const advisoryMap = Object.fromEntries(
+    findings.filter((f) => f.confidence === 'CONTEXT_DEPENDENT').map((f) => [f.found, f.suggestion])
+  );
 
-  const uiFindings = auditText(sample, { profile: 'zh-Hant-HK', standard: 'ui' }, shards);
-  const uiCertain = uiFindings.filter((f) => f.confidence === 'CERTAIN');
-  assert.equal(uiCertain.length, 0);
+  // Core HK EDB word forms & regional HK vs TW glyphs remain CERTAIN
+  assert.equal(certainMap['帳戶'], '賬戶');
+  assert.equal(certainMap['身份'], '身分');
+  assert.equal(certainMap['裡'], '裏');
+  assert.equal(certainMap['溫'], '温');
+  assert.equal(certainMap['檯'], '枱');
+  assert.equal(certainMap['…'], '……');
+
+  // Archaic textbook-only HK EDB glyph variants are gentle advisories, NOT certain errors
+  assert.equal(certainMap['群'], undefined);
+  assert.equal(certainMap['衛'], undefined);
+  assert.equal(certainMap['麵'], undefined);
+  assert.equal(advisoryMap['群'], '羣');
+  assert.equal(advisoryMap['衛'], '衞');
+  assert.equal(advisoryMap['麵'], '麪');
+
+  // Fix All (certainOnly: true) fixes all certain errors while preserving everyday 群組 / 衛生 / 麵包
+  const { text: fixed } = applyAllFixes(sample, findings, { certainOnly: true });
+  assert.equal(
+    fixed,
+    '請在系統賬戶群組完成身分驗證，注意個人衛生及購買麵包，並檢查這裏的温度與書枱，載入中……'
+  );
 });
 
 test('HK statutory Hong Kong Identity Card carve-out preserved', () => {
   const sample = '請出示香港身份證以核實身分。';
-  const findings = auditText(sample, { profile: 'zh-Hant-HK', standard: 'official' }, shards);
+  const findings = auditText(sample, { profile: 'zh-Hant-HK' }, shards);
   assert.equal(findings.filter((f) => f.confidence === 'CERTAIN').length, 0);
 });
 
@@ -190,6 +208,16 @@ test('localizeText preserves named entities, streets, 《titles》, and culinary
   assert.ok(!cn.includes('悉尼'));
 
   assert.ok(sg.includes('个人资料'));
+
+  const hkVsTw = localizeText(
+    '請在帳戶群組完成身份驗證…',
+    ['zh-Hant-HK', 'zh-Hant-TW'],
+    undefined,
+    shards
+  );
+  assert.equal(hkVsTw.standard, 'official');
+  assert.equal(hkVsTw.localizations['zh-Hant-HK'], '請在賬戶群組完成身分驗證……');
+  assert.equal(hkVsTw.localizations['zh-Hant-TW'], '請在帳戶群組完成身分驗證……');
 });
 
 test('lookupTerms returns accurate statutory, org, toponym, and lexicon entries', () => {

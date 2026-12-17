@@ -140,8 +140,8 @@ export function hasCJK(text) {
   return typeof text === 'string' && CJK_CHAR_RE.test(text);
 }
 
-export function normalizeStandard(raw = 'ui', isCatalog = false) {
-  const val = String(raw || 'auto').trim().toLowerCase();
+export function normalizeStandard(raw = 'official', isCatalog = false) {
+  const val = String(raw || 'official').trim().toLowerCase();
   if (val === 'ui' || val === 'commercial' || val === 'platform') return 'ui';
   if (val === 'official' || val === 'educational' || val === 'academic' || val === 'edb' || val === 'moe') {
     return 'official';
@@ -150,7 +150,7 @@ export function normalizeStandard(raw = 'ui', isCatalog = false) {
   throw new Error(`Unsupported standard value: ${raw}`);
 }
 
-export function resolveStyleMode(raw = 'auto', std = 'ui') {
+export function resolveStyleMode(raw = 'auto', std = 'official') {
   const val = String(raw || 'auto').trim().toLowerCase();
   if (val === 'auto') return std === 'ui' ? 'ui' : 'clreq';
   if (val === 'ui' || val === 'commercial' || val === 'platform-ui') return 'ui';
@@ -158,7 +158,7 @@ export function resolveStyleMode(raw = 'auto', std = 'ui') {
   throw new Error(`Unsupported styleMode value: ${raw}`);
 }
 
-export function resolveCantoneseMode(raw = 'auto', std = 'ui') {
+export function resolveCantoneseMode(raw = 'auto', std = 'official') {
   const val = String(raw || 'auto').trim().toLowerCase();
   if (val === 'auto') return std === 'ui' ? 'ui-yue' : 'lshk';
   if (val === 'ui-yue' || val === 'commercial-yue' || val === 'conventional') return 'ui-yue';
@@ -273,7 +273,7 @@ export function auditText(text, options = {}, shards) {
     !options.register || options.register === 'auto'
       ? profile.default_register
       : options.register;
-  const standard = normalizeStandard(options.standard || 'ui', Boolean(options.isCatalog));
+  const standard = normalizeStandard(options.standard || 'official', Boolean(options.isCatalog));
   const styleMode = resolveStyleMode(options.styleMode || 'auto', standard);
   const cantoneseMode = resolveCantoneseMode(options.cantoneseMode || 'auto', standard);
   const includeCodeFences = Boolean(options.includeCodeFences);
@@ -665,13 +665,19 @@ export function auditText(text, options = {}, shards) {
           );
         }
         if (twChar !== expected && !(standard === 'ui' && acceptedUi.has(twChar))) {
+          const isTextbookAdvisory = Boolean(
+            standard === 'official' &&
+              gv.HK_EDB_official &&
+              gv.HK_EDB_ui &&
+              gv.HK_EDB_official !== gv.HK_EDB_ui
+          );
           scanLiteral(
             gvBuf,
             twChar,
             expected,
             'GLYPH_VARIANT_HK_EDB',
-            'CERTAIN',
-            'HIGH',
+            isTextbookAdvisory ? 'CONTEXT_DEPENDENT' : 'CERTAIN',
+            isTextbookAdvisory ? 'LOW' : 'HIGH',
             'glyph_standard',
             gv.rationale
           );
@@ -1012,9 +1018,9 @@ export function convertScriptOnly(text, targetScript, glyphStd) {
 /**
  * Localize Chinese copy across regional BCP-47 profiles while preserving carve-outs.
  */
-export function localizeText(sourceText, targetProfiles, standardArg = 'ui', shards) {
-  const isUiArg = ['ui', 'commercial', 'platform', 'auto'].includes(String(standardArg).toLowerCase());
-  const standard = isUiArg ? 'ui' : normalizeStandard(standardArg, false);
+export function localizeText(sourceText, targetProfiles, standardArg = 'official', shards) {
+  const isUiArg = ['ui', 'commercial', 'platform'].includes(String(standardArg).toLowerCase());
+  const standard = isUiArg ? 'ui' : normalizeStandard(standardArg || 'official', false);
 
   const protectedSpans = [];
   let working = sourceText;
@@ -1161,7 +1167,6 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
       if (standard === 'official') {
         stage = stage
           .replaceAll('帳戶', '賬戶')
-          .replaceAll('群組', '羣組')
           .replaceAll('身份驗證', '身分驗證');
       } else {
         stage = stage.replaceAll('羣組', '群組');

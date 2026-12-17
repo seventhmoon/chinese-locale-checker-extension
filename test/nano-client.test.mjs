@@ -84,7 +84,7 @@ test('validateNanoFindings blocks hallucinations, deterministic overlaps, carve-
   const valid = validateNanoFindings(
     rawIssues,
     text,
-    { profile: 'zh-Hant-HK', register: 'formal_swc', standard: 'ui' },
+    { profile: 'zh-Hant-HK', register: 'formal_swc' },
     existingRuleFindings,
     shards
   );
@@ -93,6 +93,7 @@ test('validateNanoFindings blocks hallucinations, deterministic overlaps, carve-
   assert.equal(valid[0].found, '做的很好');
   assert.equal(valid[0].suggestion, '做得很好');
   assert.equal(valid[0].source, 'gemini-nano');
+  assert.equal(valid[0].standard, 'official');
   assert.equal(text.slice(valid[0].start, valid[0].end), '做的很好');
 });
 
