@@ -169,20 +169,59 @@ test('security audit: zero leaked API keys or credentials and anti-fingerprintin
     }
   }
 
-  // Verify settings schema whitelisting rejects unexpected keys (including legacy standard) and invalid enum values
-  const { mergeSettings } = await import('../core/settings.js');
+  // Verify settings schema whitelisting rejects unexpected keys (including legacy standard) and invalid hostnames
+  const { mergeSettings, saveSettings } = await import('../core/settings.js');
   const polluted = mergeSettings({
     enabled: 'not-a-bool',
     profile: '<script>alert(1)</script>',
     standard: 'evil',
     arbitraryInjectedKey: 'should-be-dropped',
-    disabledCategories: ['kanji_bleed', 'unknown_cat']
+    disabledCategories: ['kanji_bleed', 'unknown_cat'],
+    disabledHosts: ['  Example.COM ', 'https://evil.test/path', '<img onerror=alert(1)>', 'sub.domain.hk']
   });
   assert.equal(polluted.enabled, true);
   assert.equal(polluted.profile, 'zh-Hant-HK');
   assert.equal('standard' in polluted, false);
   assert.equal('arbitraryInjectedKey' in polluted, false);
   assert.deepEqual(polluted.disabledCategories, ['kanji_bleed']);
+  assert.deepEqual(polluted.disabledHosts, ['example.com', 'sub.domain.hk']);
+
+  // Verify concurrent saveSettings calls serialize cleanly without clobbering earlier writes
+  let mockStore = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async () => ({ ...mockStore }),
+        set: async (patch) => {
+          await new Promise((r) => setTimeout(r, 15));
+          Object.assign(mockStore, patch);
+        }
+      }
+    }
+  };
+  try {
+    await Promise.all([
+      saveSettings({ profile: 'zh-Hant-TW' }),
+      saveSettings({ ignoredTerms: ['測試詞'] }),
+      saveSettings({ showAdvisories: false })
+    ]);
+    assert.equal(mockStore.correctorAiSettings.profile, 'zh-Hant-TW');
+    assert.deepEqual(mockStore.correctorAiSettings.ignoredTerms, ['測試詞']);
+    assert.equal(mockStore.correctorAiSettings.showAdvisories, false);
+  } finally {
+    delete globalThis.chrome;
+  }
+
+  // Verify zero innerHTML usage across all extension JS files (Trusted Types & DOM XSS safe)
+  const extJsFiles = walkFiles(REPO_ROOT, ['.js']);
+  for (const jsFile of extJsFiles) {
+    const src = fs.readFileSync(jsFile, 'utf8');
+    assert.equal(
+      /\.innerHTML\b/.test(src),
+      false,
+      `innerHTML prohibited in ${path.relative(REPO_ROOT, jsFile)} (use createElement + textContent + replaceChildren)`
+    );
+  }
 
   // Verify user-facing UI surfaces do not expose the removed Normative Standard switcher
   for (const relUi of ['popup/popup.html', 'sidepanel/sidepanel.html', 'content/content.js']) {
@@ -191,5 +230,3 @@ test('security audit: zero leaked API keys or credentials and anti-fingerprintin
     assert.equal(/data-standard/i.test(uiSrc), false, `${relUi} must not contain data-standard controls`);
   }
 });
-
-

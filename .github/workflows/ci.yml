@@ -16,3 +16,5 @@ jobs:
           node-version: "22"
       - name: Run unit, parity & local-only privacy tests
         run: npm test
+      - name: Verify Chrome Web Store package build
+        run: npm run package

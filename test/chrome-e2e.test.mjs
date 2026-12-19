@@ -71,16 +71,16 @@ class CdpPipeClient {
     this.eventListeners.push(fn);
   }
 
-  async evalInSession(sessionId, expression) {
-    const res = await this.send(
-      'Runtime.evaluate',
-      {
-        expression,
-        awaitPromise: true,
-        returnByValue: true
-      },
-      sessionId
-    );
+  async evalInSession(sessionId, expression, contextId = undefined) {
+    const params = {
+      expression,
+      awaitPromise: true,
+      returnByValue: true
+    };
+    if (contextId !== undefined) {
+      params.contextId = contextId;
+    }
+    const res = await this.send('Runtime.evaluate', params, sessionId);
     if (res.exceptionDetails) {
       throw new Error(
         `Runtime exception in page: ${res.exceptionDetails.text} ${
@@ -89,6 +89,19 @@ class CdpPipeClient {
       );
     }
     return res.result?.value;
+  }
+
+  async trustedClick(sessionId, x, y) {
+    await this.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x, y, button: 'left', clickCount: 1 },
+      sessionId
+    );
+    await this.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 },
+      sessionId
+    );
   }
 }
 
@@ -310,22 +323,70 @@ test(
         targetId: pageTarget.targetId,
         flatten: true
       });
+
+      const candidateContextIds = [];
+      cdp.onEvent((evt) => {
+        if (evt.sessionId === pageSession && evt.method === 'Runtime.executionContextCreated') {
+          const ctx = evt.params?.context;
+          if (ctx && (ctx.auxData?.isDefault === false || String(ctx.origin || '').startsWith('chrome-extension://'))) {
+            candidateContextIds.push(ctx.id);
+          }
+        }
+      });
+
       await cdp.send('Page.enable', {}, pageSession);
       await cdp.send('Runtime.enable', {}, pageSession);
 
-      // Wait for test page document to finish loading (content_scripts run at document_idle in ISOLATED world)
+      // Wait for test page document to finish loading and content script isolated world to initialize
       await waitFor(
         async () => cdp.evalInSession(pageSession, `document.readyState === 'complete'`),
         { label: 'test page document_idle ready' }
       );
-      await sleep(250);
+
+      const isolatedCtxId = await waitFor(
+        async () => {
+          for (const ctxId of candidateContextIds) {
+            try {
+              const loaded = await cdp.evalInSession(
+                pageSession,
+                `Boolean(window.__CORRECTOR_AI_LOADED__)`,
+                ctxId
+              );
+              if (loaded) return ctxId;
+            } catch {
+              // ignore stale context
+            }
+          }
+          return null;
+        },
+        { label: 'content script ISOLATED world execution context' }
+      );
+
+      const clickShadowButton = async (selector) => {
+        const pt = await waitFor(
+          async () =>
+            cdp.evalInSession(
+              pageSession,
+              `(() => {
+                const el = window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector(${JSON.stringify(selector)});
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                if (r.width < 2 || r.height < 2) return null;
+                return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+              })()`,
+              isolatedCtxId
+            ),
+          { label: `visible shadow button ${selector}` }
+        );
+        await cdp.trustedClick(pageSession, pt.x, pt.y);
+      };
 
       // Verify content script runs in Chrome's ISOLATED world (not leaking globals into MAIN world)
       const leakedMainGlobal = await cdp.evalInSession(
         pageSession,
-        `Boolean(window.__CORRECTOR_AI_LOADED__)`
+        `Boolean(window.__CORRECTOR_AI_LOADED__ || window.__CORRECTOR_AI_SHADOW_ROOT__)`
       );
-      assert.equal(leakedMainGlobal, false, 'Content script must stay in ISOLATED world');
+      assert.equal(leakedMainGlobal, false, 'Content script must stay strictly in ISOLATED world');
 
       // Inject hostile host-page CSS (`span { margin: 24px !important; padding: 18px !important; }`)
       // and an embedded contenteditable="false" chip inside #f-ce to prove Shadow DOM & TreeWalker resilience!
@@ -345,7 +406,7 @@ test(
         })()`
       );
 
-      // 6a. Focus single-line <input id="f-input">, verify underline geometry & 1-click Fix All
+      // 6a. Focus single-line <input id="f-input">, verify closed Shadow DOM & underline geometry
       const inputAudit = await waitFor(
         async () =>
           cdp.evalInSession(
@@ -356,9 +417,9 @@ test(
                 inp.focus();
                 inp.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
               }
-              const host = document.getElementById('corrector-ai-shadow-host');
-              if (!host?.shadowRoot) return null;
-              const uls = [...host.shadowRoot.querySelectorAll('.zh-ul')];
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
+              if (!sr) return null;
+              const uls = [...sr.querySelectorAll('.zh-ul')];
               if (uls.length === 0) return null;
               const inpRect = inp.getBoundingClientRect();
               const ulRects = uls.map((u) => u.getBoundingClientRect());
@@ -370,9 +431,10 @@ test(
                   r.top >= inpRect.top &&
                   r.bottom <= inpRect.bottom + 1
               );
-              const pillCount = host.shadowRoot.querySelector('.zh-pill-count')?.textContent;
+              const pillCount = sr.querySelector('.zh-pill-count')?.textContent;
               return { ulCount: uls.length, allInsideInput, pillCount };
-            })()`
+            })()`,
+            isolatedCtxId
           ),
         { label: '<input> inline underlines and pill' }
       );
@@ -380,20 +442,49 @@ test(
       assert.equal(inputAudit.allInsideInput, true, 'All <input> underlines must lie strictly inside <input> rect despite hostile page CSS');
       assert.ok(Number(inputAudit.pillCount) >= 11, `Expected >= 11 defects, got ${inputAudit.pillCount}`);
 
-      // Click pill -> open popover -> click Fix All -> verify input event fired and pill turns green (正 ✓)
-      const inputFixed = await cdp.evalInSession(
+      // Verify Shadow DOM is CLOSED (shadowHost.shadowRoot === null in page MAIN world!)
+      const mainWorldShadowRoot = await cdp.evalInSession(
+        pageSession,
+        `document.getElementById('corrector-ai-shadow-host')?.shadowRoot ?? null`
+      );
+      assert.equal(mainWorldShadowRoot, null, 'Shadow DOM must be mode: "closed" so web page scripts cannot read or click inside it');
+
+      // Verify untrusted synthetic .click() on .zh-pill is rejected by e.isTrusted guard
+      const syntheticOpened = await cdp.evalInSession(
         pageSession,
         `(() => {
-          let inputEvents = 0;
-          const inp = document.getElementById('f-input');
-          inp.addEventListener('input', () => { inputEvents += 1; });
-
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
+          const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
           sr.querySelector('.zh-pill').click();
-          const fixAllBtn = sr.querySelector('.zh-btn-primary');
-          fixAllBtn.click();
-          return { value: inp.value, inputEvents };
+          return sr.querySelector('.zh-popover').classList.contains('open');
+        })()`,
+        isolatedCtxId
+      );
+      assert.equal(syntheticOpened, false, 'Untrusted synthetic .click() must be ignored');
+
+      // Track input events, then perform real trusted clicks on pill -> Fix All
+      await cdp.evalInSession(
+        pageSession,
+        `(() => {
+          window.__TEST_INPUT_EVENTS__ = 0;
+          document.getElementById('f-input').addEventListener('input', () => {
+            window.__TEST_INPUT_EVENTS__ += 1;
+          });
         })()`
+      );
+      await clickShadowButton('.zh-pill');
+      await clickShadowButton('.zh-btn-primary');
+
+      const inputFixed = await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `(() => {
+              const inp = document.getElementById('f-input');
+              if (!inp.value.includes('訂單確認')) return null;
+              return { value: inp.value, inputEvents: window.__TEST_INPUT_EVENTS__ };
+            })()`
+          ),
+        { label: '<input> Fix All completion' }
       );
       assert.ok(inputFixed.inputEvents >= 1, 'Expected native input event on replacement');
       assert.equal(
@@ -405,7 +496,8 @@ test(
         async () =>
           cdp.evalInSession(
             pageSession,
-            `document.getElementById('corrector-ai-shadow-host').shadowRoot.querySelector('.zh-pill')?.classList.contains('zh-pill-clean')`
+            `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill')?.classList.contains('zh-pill-clean')`,
+            isolatedCtxId
           ),
         { label: '<input> clean pill state after Fix All' }
       );
@@ -426,27 +518,29 @@ test(
           cdp.evalInSession(
             pageSession,
             `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
               const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
               const advUls = sr?.querySelectorAll('.zh-ul-advisory')?.length || 0;
               return cnt >= 10 && advUls >= 1 ? { cnt, advUls } : null;
-            })()`
+            })()`,
+            isolatedCtxId
           ),
         { label: '<textarea> zh-Hant-HK official audit with advisory underline' }
       );
       assert.ok(taHkAudit.advUls >= 1, 'Expected amber advisory underline on 群 in zh-Hant-HK');
 
-      // Open popover -> verify only 1 <select> (profile) exists -> switch to yue-Hant-HK live!
+      // Open popover with trusted click -> verify only 1 <select> (profile) exists -> switch to yue-Hant-HK live!
+      await clickShadowButton('.zh-pill');
       const selectCount = await cdp.evalInSession(
         pageSession,
         `(() => {
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
-          sr.querySelector('.zh-pill').click();
+          const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
           const selects = sr.querySelectorAll('.zh-select');
           selects[0].value = 'yue-Hant-HK';
           selects[0].dispatchEvent(new Event('change', { bubbles: true }));
           return selects.length;
-        })()`
+        })()`,
+        isolatedCtxId
       );
       assert.equal(selectCount, 1, 'Popover toolbar must have only the profile selector (no standard selector)');
 
@@ -455,10 +549,11 @@ test(
           cdp.evalInSession(
             pageSession,
             `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
               const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
               return cnt > 0 && cnt < ${taHkAudit.cnt} ? cnt : null;
-            })()`
+            })()`,
+            isolatedCtxId
           ),
         { label: '<textarea> yue-Hant-HK profile switch updated defect count' }
       );
@@ -467,27 +562,33 @@ test(
       await cdp.evalInSession(
         pageSession,
         `(() => {
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
+          const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
           const profileSelect = sr.querySelector('.zh-select');
           profileSelect.value = 'zh-Hant-HK';
           profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        })()`
+        })()`,
+        isolatedCtxId
       );
       await waitFor(
         async () =>
           cdp.evalInSession(
             pageSession,
-            `Number(document.getElementById('corrector-ai-shadow-host')?.shadowRoot?.querySelector('.zh-pill-count')?.textContent || 0) === ${taHkAudit.cnt}`
+            `Number(window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill-count')?.textContent || 0) === ${taHkAudit.cnt}`,
+            isolatedCtxId
           ),
         { label: '<textarea> restored zh-Hant-HK defect count' }
       );
-      const taFixedVal = await cdp.evalInSession(
-        pageSession,
-        `(() => {
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
-          sr.querySelector('.zh-btn-primary').click();
-          return document.getElementById('f-textarea').value;
-        })()`
+      await clickShadowButton('.zh-btn-primary');
+      const taFixedVal = await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `(() => {
+              const v = document.getElementById('f-textarea').value;
+              return v.includes('系統賬戶群組') ? v : null;
+            })()`
+          ),
+        { label: '<textarea> Fix All update' }
       );
       assert.ok(taFixedVal.includes('系統賬戶群組完成身分驗證'), 'Fix All repairs 賬戶 & 身分 while preserving 群組');
       assert.ok(taFixedVal.includes('香港身份證'), 'Statutory 香港身份證 carve-out preserved');
@@ -506,24 +607,27 @@ test(
         async () =>
           cdp.evalInSession(
             pageSession,
-            `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
-              return sr?.querySelectorAll('.zh-ul')?.length >= 4;
-            })()`
+            `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelectorAll('.zh-ul')?.length >= 4`,
+            isolatedCtxId
           ),
         { label: 'contenteditable underlines rendered' }
       );
 
-      const ceAfterFix = await cdp.evalInSession(
-        pageSession,
-        `(() => {
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
-          sr.querySelector('.zh-pill').click();
-          sr.querySelector('.zh-btn-primary').click();
-          const ce = document.getElementById('f-ce');
-          const chipText = document.getElementById('non-editable-chip')?.textContent;
-          return { fullHtml: ce.innerHTML, text: ce.textContent, chipText };
-        })()`
+      await clickShadowButton('.zh-pill');
+      await clickShadowButton('.zh-btn-primary');
+
+      const ceAfterFix = await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `(() => {
+              const ce = document.getElementById('f-ce');
+              if (!ce.textContent.includes('私隱政策')) return null;
+              const chipText = document.getElementById('non-editable-chip')?.textContent;
+              return { text: ce.textContent, chipText };
+            })()`
+          ),
+        { label: 'contenteditable Fix All completion' }
       );
       assert.equal(ceAfterFix.chipText, '【注文確認】', 'Embedded contenteditable="false" widget must never be mutated');
       assert.ok(ceAfterFix.text.includes('私隱政策'), '隱私權政策 -> 私隱政策');
@@ -549,18 +653,21 @@ test(
           cdp.evalInSession(
             pageSession,
             `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
               return sr?.querySelector('.zh-pill')?.style.display === 'none' &&
                 !sr?.querySelector('.zh-popover')?.classList.contains('open');
-            })()`
+            })()`,
+            isolatedCtxId
           ),
         { label: 'overlay cleanup after Escape + blur' }
       );
       assert.equal(hiddenAfterBlur, true);
 
-      // 6e. Security E2E: revealed password / OTP fields must NEVER be inspected,
-      // and static extension-ID fetch from page MAIN world must be blocked by use_dynamic_url!
-      const securityChecks = await cdp.evalInSession(
+      // 6e. Security E2E:
+      // - Revealed password <input> AND sensitive contenteditable fields must NEVER be inspected
+      // - Static extension-ID fetch from page MAIN world must be blocked by use_dynamic_url
+      // - Content-script IPC privilege separation must block global setting tampering & forced Nano runs
+      const mainSecurityChecks = await cdp.evalInSession(
         pageSession,
         `(async () => {
           const pwRevealed = document.createElement('input');
@@ -571,9 +678,7 @@ test(
           document.body.appendChild(pwRevealed);
           pwRevealed.focus();
           pwRevealed.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-          await new Promise((r) => setTimeout(r, 250));
-          const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
-          const pillVisibleOnPassword = sr?.querySelector('.zh-pill')?.style.display !== 'none';
+          await new Promise((r) => setTimeout(r, 220));
 
           let staticIdBlocked = false;
           try {
@@ -581,11 +686,73 @@ test(
           } catch {
             staticIdBlocked = true;
           }
-          return { pillVisibleOnPassword, staticIdBlocked };
+          return { staticIdBlocked };
         })()`
       );
-      assert.equal(securityChecks.pillVisibleOnPassword, false, 'Revealed password field must never be inspected');
-      assert.equal(securityChecks.staticIdBlocked, true, 'Static extension-ID probing from page must be blocked by use_dynamic_url');
+      const pillVisibleOnPassword = await cdp.evalInSession(
+        pageSession,
+        `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill')?.style.display !== 'none'`,
+        isolatedCtxId
+      );
+      assert.equal(pillVisibleOnPassword, false, 'Revealed password field must never be inspected');
+      assert.equal(mainSecurityChecks.staticIdBlocked, true, 'Static extension-ID probing from page must be blocked by use_dynamic_url');
+
+      // Test sensitive contenteditable (data-1p-ignore & autocomplete="one-time-code")
+      await cdp.evalInSession(
+        pageSession,
+        `(async () => {
+          const secCe = document.createElement('div');
+          secCe.setAttribute('contenteditable', 'true');
+          secCe.setAttribute('data-1p-ignore', '');
+          secCe.style.cssText = 'width:320px;height:60px;';
+          secCe.textContent = '請更新軟體與緩存助記詞';
+          document.body.appendChild(secCe);
+          secCe.focus();
+          secCe.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 220));
+        })()`
+      );
+      const pillVisibleOnSensitiveCe = await cdp.evalInSession(
+        pageSession,
+        `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill')?.style.display !== 'none'`,
+        isolatedCtxId
+      );
+      assert.equal(pillVisibleOnSensitiveCe, false, 'Sensitive contenteditable field must never be inspected');
+
+      // Test content-script IPC privilege separation from isolated world
+      const ipcPrivCheck = await cdp.evalInSession(
+        pageSession,
+        `(async () => {
+          const saveResp = await chrome.runtime.sendMessage({
+            type: 'SAVE_SETTINGS',
+            settings: {
+              enabled: false,
+              useGeminiNano: true,
+              disabledHosts: ['127.0.0.1'],
+              profile: 'zh-Hant-HK'
+            }
+          });
+          const nanoForceResp = await chrome.runtime.sendMessage({
+            type: 'NANO_AUDIT',
+            force: true,
+            text: '我今天再辦公室工作。'
+          });
+          const openSpResp = await chrome.runtime.sendMessage({
+            type: 'OPEN_SIDEPANEL'
+          });
+          return {
+            settings: saveResp.settings,
+            nanoStatus: nanoForceResp.status,
+            openSpOk: openSpResp.ok
+          };
+        })()`,
+        isolatedCtxId
+      );
+      assert.equal(ipcPrivCheck.settings.enabled, true, 'Content script must not disable extension globally');
+      assert.equal(ipcPrivCheck.settings.useGeminiNano, false, 'Content script must not force-enable Gemini Nano');
+      assert.deepEqual(ipcPrivCheck.settings.disabledHosts, [], 'Content script must not tamper with disabledHosts');
+      assert.equal(ipcPrivCheck.nanoStatus, 'disabled', 'Content script must not bypass Nano opt-in via force: true');
+      assert.equal(ipcPrivCheck.openSpOk, false, 'Content script must not invoke OPEN_SIDEPANEL');
 
       // 7. Assert zero uncaught runtime exceptions across Popup, Side Panel, and Content Script!
       assert.deepEqual(runtimeExceptions, [], 'Expected zero uncaught runtime exceptions in Chrome');

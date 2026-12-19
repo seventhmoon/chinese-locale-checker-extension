@@ -260,3 +260,22 @@ test('MIXED_PRONOUN_FORMALITY still detects standalone 您 even when preceded by
   assert.deepEqual(getSuggestionOptions(mixed.suggestion), ['你', '您']);
 });
 
+test('resolveProfile rejects Object.prototype property names (constructor, toString, __proto__)', () => {
+  for (const protoKey of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) {
+    assert.throws(() => resolveProfile(protoKey, shards), /Unknown BCP-47 profile/);
+  }
+});
+
+test('localizeText safely preserves $ replacement patterns ($&, $\', $`, $$, %1$s) and literal sentinel strings', () => {
+  const tricky =
+    '請打開 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 檢查 %1$s 及 __ZH_CARVEOUT_0__ 的軟體設定';
+  const res = localizeText(tricky, ['zh-Hant-HK', 'zh-Hans-CN'], 'official', shards);
+  assert.equal(
+    res.localizations['zh-Hant-HK'],
+    '請打開 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 檢查 %1$s 及 __ZH_CARVEOUT_0__ 的軟件設定'
+  );
+  assert.equal(
+    res.localizations['zh-Hans-CN'],
+    '请打开 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 检查 %1$s 及 __ZH_CARVEOUT_0__ 的软件设置'
+  );
+});

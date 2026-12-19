@@ -33,7 +33,7 @@ let activeTabHost = '';
 let activeTab = null;
 
 function populateProfiles() {
-  elProfile.innerHTML = '';
+  elProfile.replaceChildren();
   for (const p of SUPPORTED_PROFILES) {
     const opt = document.createElement('option');
     opt.value = p.id;
@@ -43,7 +43,7 @@ function populateProfiles() {
 }
 
 function renderCategories() {
-  elCategoriesList.innerHTML = '';
+  elCategoriesList.replaceChildren();
   const disabled = new Set(currentSettings.disabledCategories || []);
   for (const cat of RULE_CATEGORIES) {
     const label = document.createElement('label');

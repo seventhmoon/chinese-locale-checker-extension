@@ -47,9 +47,20 @@
   let nanoRunning = false;
   let nanoRequestSeq = 0;
   let currentText = '';
+  let currentCeModel = null;
   let ruleFindings = [];
   let nanoFindings = [];
   let dismissedIds = new Set();
+  const MAX_DISMISSED_IDS = 500;
+
+  function rememberDismissedId(id) {
+    if (!id) return;
+    if (dismissedIds.size >= MAX_DISMISSED_IDS) {
+      const oldest = dismissedIds.values().next().value;
+      if (oldest !== undefined) dismissedIds.delete(oldest);
+    }
+    dismissedIds.add(id);
+  }
 
   let popoverMode = null; // null | 'card' | 'panel'
   let activeFindingId = null;
@@ -91,16 +102,17 @@
   }
 
   function isHostDisabled() {
-    const host = location.hostname || '';
+    const host = (location.hostname || '').trim().toLowerCase();
     return Array.isArray(settings.disabledHosts) && settings.disabledHosts.includes(host);
   }
 
   const SENSITIVE_AUTOCOMPLETE_RE =
-    /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
+    /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name|cc-type|transaction-amount|webauthn)\b/i;
   const MAX_INLINE_TEXT_LENGTH = 30000;
   const MAX_INLINE_UNDERLINES = 250;
 
   function isSensitiveField(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
     const ac = el.getAttribute?.('autocomplete') || '';
     if (ac && SENSITIVE_AUTOCOMPLETE_RE.test(ac)) return true;
     if (
@@ -119,10 +131,20 @@
     return false;
   }
 
+  function isIgnoredOrInsideOverlay(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return true;
+    if (shadowHost && (el === shadowHost || shadowHost.contains(el))) return true;
+    if (el.closest?.('#corrector-ai-shadow-host')) return true;
+    if (el.getAttribute?.('data-corrector-ai-ignore') === 'true') return true;
+    if (el.getAttribute?.('aria-disabled') === 'true' || el.getAttribute?.('aria-readonly') === 'true') {
+      return true;
+    }
+    return false;
+  }
+
   function isEditableElement(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-    if (el.closest?.('#corrector-ai-shadow-host')) return false;
-    if (el.getAttribute?.('data-corrector-ai-ignore') === 'true') return false;
+    if (isIgnoredOrInsideOverlay(el)) return false;
     if (isSensitiveField(el)) return false;
 
     const tag = el.tagName;
@@ -130,8 +152,11 @@
       return !el.disabled && !el.readOnly;
     }
     if (tag === 'INPUT') {
-      const type = (el.getAttribute('type') || 'text').toLowerCase();
-      return SUPPORTED_INPUT_TYPES.has(type) && !el.disabled && !el.readOnly;
+      const propType = typeof el.type === 'string' ? el.type.trim().toLowerCase() : '';
+      const attrType = (el.getAttribute('type') || 'text').trim().toLowerCase();
+      if (propType === 'password' || attrType === 'password') return false;
+      const effectiveType = propType || attrType;
+      return SUPPORTED_INPUT_TYPES.has(effectiveType) && !el.disabled && !el.readOnly;
     }
     if (el.isContentEditable) {
       return true;
@@ -147,6 +172,9 @@
     let cur = el;
     let root = null;
     while (cur && cur.nodeType === Node.ELEMENT_NODE) {
+      if (isIgnoredOrInsideOverlay(cur) || isSensitiveField(cur)) {
+        return null;
+      }
       if (cur.isContentEditable) {
         root = cur;
         if (
@@ -156,7 +184,7 @@
           cur.getAttribute('role') === 'textbox'
         ) {
           if (!cur.parentElement?.isContentEditable) {
-            return cur;
+            return isEditableElement(cur) ? cur : null;
           }
         }
       } else if (root) {
@@ -164,7 +192,7 @@
       }
       cur = cur.parentElement;
     }
-    return root;
+    return root && isEditableElement(root) ? root : null;
   }
 
   function isFieldLargeEnough(el) {
@@ -197,12 +225,22 @@
       }
     });
 
+    const blockCache = new Map();
+    const isBlockElement = (el) => {
+      let cached = blockCache.get(el);
+      if (cached === undefined) {
+        const display = getComputedStyle(el).display;
+        cached = display === 'block' || display === 'list-item' || display === 'flex' || display === 'grid';
+        blockCache.set(el, cached);
+      }
+      return cached;
+    };
+
     let lastBlock = null;
     const findBlock = (node) => {
       let p = node.parentElement;
       while (p && p !== root) {
-        const display = getComputedStyle(p).display;
-        if (display === 'block' || display === 'list-item' || display === 'flex' || display === 'grid') {
+        if (isBlockElement(p)) {
           return p;
         }
         p = p.parentElement;
@@ -234,9 +272,11 @@
   function getFieldText(el) {
     if (!el) return '';
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      currentCeModel = null;
       return el.value || '';
     }
-    return extractContentEditableModel(el).text;
+    currentCeModel = extractContentEditableModel(el);
+    return currentCeModel.text;
   }
 
   function getCombinedFindings() {
@@ -249,7 +289,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Shadow DOM Overlay UI
+  // Shadow DOM Overlay UI (Closed Mode — Inaccessible to Host Page Scripts)
   // ---------------------------------------------------------------------------
 
   function ensureShadowUI() {
@@ -259,7 +299,18 @@
     shadowHost.id = 'corrector-ai-shadow-host';
     shadowHost.style.cssText =
       'position:fixed;top:0;left:0;width:0;height:0;z-index:2147483645;pointer-events:none;';
-    shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    shadowRoot = shadowHost.attachShadow({ mode: 'closed' });
+    // Expose closed root reference strictly inside Chrome's ISOLATED content-script world (invisible to MAIN world)
+    try {
+      Object.defineProperty(window, '__CORRECTOR_AI_SHADOW_ROOT__', {
+        value: shadowRoot,
+        configurable: true,
+        enumerable: false,
+        writable: false
+      });
+    } catch {
+      // ignore
+    }
 
     const style = document.createElement('style');
     style.textContent = `
@@ -605,6 +656,7 @@
       e.preventDefault(); // Keep focus in the text field
     });
     pillBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       if (popoverMode === 'panel') {
@@ -653,13 +705,13 @@
     activeFindingId = null;
     if (popoverEl) {
       popoverEl.classList.remove('open');
-      popoverEl.innerHTML = '';
+      popoverEl.replaceChildren();
     }
   }
 
   function hideAllUI() {
     closePopover();
-    if (underlineLayer) underlineLayer.innerHTML = '';
+    if (underlineLayer) underlineLayer.replaceChildren();
     if (pillBtn) pillBtn.style.display = 'none';
   }
 
@@ -707,7 +759,7 @@
     mirror.style.wordWrap = isSingleLine ? 'normal' : 'break-word';
 
     // Build mirror DOM with <span> around each finding
-    mirror.innerHTML = '';
+    mirror.replaceChildren();
     const flowContainer = isSingleLine ? document.createElement('span') : mirror;
     if (isSingleLine) {
       flowContainer.style.whiteSpace = 'pre';
@@ -769,7 +821,11 @@
   }
 
   function computeContentEditableRects(el, findings) {
-    const { segments } = extractContentEditableModel(el);
+    const model =
+      currentCeModel && currentCeModel.segments.every((s) => el.contains(s.node))
+        ? currentCeModel
+        : (currentCeModel = extractContentEditableModel(el));
+    const { segments } = model;
     const elRect = el.getBoundingClientRect();
     const results = [];
 
@@ -844,33 +900,39 @@
     const certainCount = findings.filter((f) => f.confidence === 'CERTAIN').length;
     const totalCount = findings.length;
 
-    // 1. Render floating status pill
+    // 1. Render floating status pill using pure DOM nodes
     pillBtn.style.display = 'inline-flex';
     const pillTop = Math.min(window.innerHeight - 30, Math.max(6, rect.bottom - 30));
     const pillLeft = Math.min(window.innerWidth - 96, Math.max(6, rect.right - 88));
     pillBtn.style.top = `${pillTop}px`;
     pillBtn.style.left = `${pillLeft}px`;
 
-    let pillClass = 'zh-pill ';
-    let pillHtml = '';
+    const dotSpan = document.createElement('span');
+    dotSpan.className = 'zh-pill-dot';
+
     if (nanoRunning) {
-      pillClass += 'zh-pill-nano';
-      pillHtml = `<span class="zh-pill-dot"></span><span class="zh-pill-nano-badge">✦ AI…</span>`;
-    } else if (certainCount > 0) {
-      pillClass += 'zh-pill-error';
-      pillHtml = `<span class="zh-pill-dot"></span><span>正</span><span class="zh-pill-count">${totalCount}</span>`;
-    } else if (totalCount > 0) {
-      pillClass += 'zh-pill-warn';
-      pillHtml = `<span class="zh-pill-dot"></span><span>正</span><span class="zh-pill-count">${totalCount}</span>`;
+      pillBtn.className = 'zh-pill zh-pill-nano';
+      const aiBadge = document.createElement('span');
+      aiBadge.className = 'zh-pill-nano-badge';
+      aiBadge.textContent = '✦ AI…';
+      pillBtn.replaceChildren(dotSpan, aiBadge);
+    } else if (certainCount > 0 || totalCount > 0) {
+      pillBtn.className = certainCount > 0 ? 'zh-pill zh-pill-error' : 'zh-pill zh-pill-warn';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = '正';
+      const countSpan = document.createElement('span');
+      countSpan.className = 'zh-pill-count';
+      countSpan.textContent = String(totalCount);
+      pillBtn.replaceChildren(dotSpan, labelSpan, countSpan);
     } else {
-      pillClass += 'zh-pill-clean';
-      pillHtml = `<span class="zh-pill-dot"></span><span>正 ✓</span>`;
+      pillBtn.className = 'zh-pill zh-pill-clean';
+      const cleanSpan = document.createElement('span');
+      cleanSpan.textContent = '正 ✓';
+      pillBtn.replaceChildren(dotSpan, cleanSpan);
     }
-    pillBtn.className = pillClass;
-    pillBtn.innerHTML = pillHtml;
 
     // 2. Render inline underlines (capped at MAX_INLINE_UNDERLINES to prevent DOM DoS)
-    underlineLayer.innerHTML = '';
+    underlineLayer.replaceChildren();
     if (settings.showInlineUnderlines && findings.length > 0) {
       const cappedFindings = findings.slice(0, MAX_INLINE_UNDERLINES);
       const boxes =
@@ -901,6 +963,7 @@
           scheduleHoverClose();
         });
         div.addEventListener('mousedown', (e) => {
+          if (!e.isTrusted) return;
           e.preventDefault();
           e.stopPropagation();
           openFindingCard(box.finding, box.anchorRect);
@@ -931,15 +994,6 @@
     popoverEl.style.top = `${Math.max(8, top)}px`;
   }
 
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
   function getSuggestionOptionsLocal(suggestion) {
     if (engineMod?.getSuggestionOptions) {
       return engineMod.getSuggestionOptions(suggestion);
@@ -948,6 +1002,33 @@
     if (raw.includes('國家/地區') || raw.includes('国家/地区')) return [raw];
     const parts = raw.split('／').map((s) => s.trim()).filter(Boolean);
     return parts.length > 0 ? parts : [raw];
+  }
+
+  function buildPopoverHeader(titleText, badgeText) {
+    const header = document.createElement('div');
+    header.className = 'zh-pop-header';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'zh-pop-title';
+    titleSpan.appendChild(document.createTextNode(`${titleText} `));
+
+    const badge = document.createElement('span');
+    badge.className = 'zh-badge zh-badge-local';
+    badge.textContent = badgeText;
+    titleSpan.appendChild(badge);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'zh-close-btn';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      closePopover();
+    });
+
+    header.append(titleSpan, closeBtn);
+    return header;
   }
 
   function buildIssueCardElement(finding) {
@@ -970,24 +1051,27 @@
     const opts = getSuggestionOptionsLocal(finding.suggestion);
     const chipClass = finding.source === 'gemini-nano' ? 'zh-sug-chip zh-sug-chip-nano' : 'zh-sug-chip';
 
-    card.innerHTML = `
-      <div class="zh-issue-meta">
-        <span class="zh-issue-cat">${escapeHtml(finding.category.replace(/_/g, ' '))}</span>
-        <span class="${badgeClass}">${badgeLabel}</span>
-      </div>
-      <div class="zh-diff-row">
-        <span class="zh-found">${escapeHtml(finding.found)}</span>
-        <span class="zh-arrow">→</span>
-        <span class="zh-chips-slot"></span>
-      </div>
-      <p class="zh-rationale">${escapeHtml(finding.rationale)}</p>
-      <div class="zh-issue-actions">
-        <button type="button" class="zh-link-btn" data-action="ignore">Ignore "${escapeHtml(finding.found)}"</button>
-        <button type="button" class="zh-link-btn" data-action="dismiss">Dismiss</button>
-      </div>
-    `;
+    const meta = document.createElement('div');
+    meta.className = 'zh-issue-meta';
+    const catSpan = document.createElement('span');
+    catSpan.className = 'zh-issue-cat';
+    catSpan.textContent = String(finding.category || '').replace(/_/g, ' ');
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = badgeClass;
+    badgeSpan.textContent = badgeLabel;
+    meta.append(catSpan, badgeSpan);
 
-    const slot = card.querySelector('.zh-chips-slot');
+    const diffRow = document.createElement('div');
+    diffRow.className = 'zh-diff-row';
+    const foundSpan = document.createElement('span');
+    foundSpan.className = 'zh-found';
+    foundSpan.textContent = finding.found;
+    const arrowSpan = document.createElement('span');
+    arrowSpan.className = 'zh-arrow';
+    arrowSpan.textContent = '→';
+    const slot = document.createElement('span');
+    slot.className = 'zh-chips-slot';
+
     for (const opt of opts) {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -995,48 +1079,63 @@
       chip.textContent = opt;
       chip.title = `Replace "${finding.found}" with "${opt}"`;
       chip.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         e.stopPropagation();
         applySingleFindingToField(finding, opt);
       });
       slot.appendChild(chip);
     }
+    diffRow.append(foundSpan, arrowSpan, slot);
 
-    card.querySelector('[data-action="ignore"]').addEventListener('click', async (e) => {
+    const rationaleP = document.createElement('p');
+    rationaleP.className = 'zh-rationale';
+    rationaleP.textContent = finding.rationale;
+
+    const actions = document.createElement('div');
+    actions.className = 'zh-issue-actions';
+
+    const ignoreBtn = document.createElement('button');
+    ignoreBtn.type = 'button';
+    ignoreBtn.className = 'zh-link-btn';
+    ignoreBtn.dataset.action = 'ignore';
+    ignoreBtn.textContent = `Ignore "${finding.found}"`;
+    ignoreBtn.addEventListener('click', async (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       await ignoreTerm(finding.found);
     });
 
-    card.querySelector('[data-action="dismiss"]').addEventListener('click', (e) => {
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'zh-link-btn';
+    dismissBtn.dataset.action = 'dismiss';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
-      dismissedIds.add(finding.id);
+      rememberDismissedId(finding.id);
       if (popoverMode === 'card') closePopover();
       renderOverlay();
     });
 
+    actions.append(ignoreBtn, dismissBtn);
+    card.append(meta, diffRow, rationaleP, actions);
     return card;
   }
 
   function openFindingCard(finding, anchorRect) {
     popoverMode = 'card';
     activeFindingId = finding.id;
-    popoverEl.innerHTML = '';
 
-    const header = document.createElement('div');
-    header.className = 'zh-pop-header';
-    header.innerHTML = `
-      <span class="zh-pop-title">Corrector Ai <span class="zh-badge zh-badge-local">100% Local</span></span>
-      <button type="button" class="zh-close-btn" aria-label="Close">×</button>
-    `;
-    header.querySelector('.zh-close-btn').addEventListener('click', () => closePopover());
-
+    const header = buildPopoverHeader('Corrector Ai', '100% Local');
     const body = document.createElement('div');
     body.className = 'zh-pop-body';
     body.appendChild(buildIssueCardElement(finding));
 
-    popoverEl.append(header, body);
+    popoverEl.replaceChildren(header, body);
     popoverEl.classList.add('open');
     positionPopoverNear(anchorRect);
   }
@@ -1054,18 +1153,7 @@
     const findings = getCombinedFindings();
     const certainFindings = findings.filter((f) => f.confidence === 'CERTAIN');
 
-    popoverEl.innerHTML = '';
-
-    const header = document.createElement('div');
-    header.className = 'zh-pop-header';
-    header.innerHTML = `
-      <span class="zh-pop-title">
-        Corrector Ai 正字校對
-        <span class="zh-badge zh-badge-local">Local</span>
-      </span>
-      <button type="button" class="zh-close-btn" aria-label="Close">×</button>
-    `;
-    header.querySelector('.zh-close-btn').addEventListener('click', () => closePopover());
+    const header = buildPopoverHeader('Corrector Ai 正字校對', 'Local');
 
     const toolbar = document.createElement('div');
     toolbar.className = 'zh-pop-toolbar';
@@ -1091,6 +1179,7 @@
       fixAllBtn.className = 'zh-btn zh-btn-primary';
       fixAllBtn.textContent = `Fix All (${certainFindings.length})`;
       fixAllBtn.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         applyAllCertainToField();
       });
@@ -1105,6 +1194,7 @@
       nanoBtn.textContent = nanoRunning ? '✦ Checking…' : '✦ Gemini Nano';
       nanoBtn.title = 'Run on-device Chrome Gemini Nano grammar & context check';
       nanoBtn.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         triggerNanoAudit(true);
       });
@@ -1117,10 +1207,11 @@
     if (findings.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'zh-empty';
-      empty.innerHTML = `
-        <strong>✓ No issues found</strong>
-        <span>Checked against ${escapeHtml(settings.profile)}.</span>
-      `;
+      const strong = document.createElement('strong');
+      strong.textContent = '✓ No issues found';
+      const span = document.createElement('span');
+      span.textContent = `Checked against ${settings.profile}.`;
+      empty.append(strong, span);
       body.appendChild(empty);
     } else {
       for (const f of findings) {
@@ -1130,11 +1221,13 @@
 
     const note = document.createElement('div');
     note.className = 'zh-note';
-    note.innerHTML = `
-      <span>${escapeHtml(lastNanoStatusNote || (settings.useGeminiNano ? '✦ Local Gemini Nano enabled' : 'Deterministic rules • Zero cloud egress'))}</span>
-    `;
+    const noteSpan = document.createElement('span');
+    noteSpan.textContent =
+      lastNanoStatusNote ||
+      (settings.useGeminiNano ? '✦ Local Gemini Nano enabled' : 'Deterministic rules • Zero cloud egress');
+    note.appendChild(noteSpan);
 
-    popoverEl.append(header, toolbar, body, note);
+    popoverEl.replaceChildren(header, toolbar, body, note);
   }
 
   // ---------------------------------------------------------------------------
@@ -1519,6 +1612,7 @@
       activeEl.removeEventListener('compositionend', handleCompEnd);
     }
     activeEl = null;
+    currentCeModel = null;
     ruleFindings = [];
     nanoFindings = [];
     currentText = '';

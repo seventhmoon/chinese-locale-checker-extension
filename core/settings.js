@@ -97,6 +97,23 @@ function sanitizeStringList(arr, maxItems = 500, maxLen = 128) {
   return [...new Set(out)];
 }
 
+const HOSTNAME_RE = /^[a-z0-9.-]+$/;
+
+function sanitizeHostList(arr, maxItems = 500) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const normalized = item.trim().toLowerCase();
+      if (normalized && normalized.length <= 253 && HOSTNAME_RE.test(normalized)) {
+        out.push(normalized);
+        if (out.length >= maxItems) break;
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
 export function mergeSettings(stored = {}) {
   const s = stored && typeof stored === 'object' ? stored : {};
   return {
@@ -109,7 +126,7 @@ export function mergeSettings(stored = {}) {
     showInlineUnderlines:
       typeof s.showInlineUnderlines === 'boolean' ? s.showInlineUnderlines : DEFAULT_SETTINGS.showInlineUnderlines,
     disabledCategories: sanitizeStringList(s.disabledCategories, 50, 64).filter((c) => VALID_CATEGORIES.has(c)),
-    disabledHosts: sanitizeStringList(s.disabledHosts, 500, 253),
+    disabledHosts: sanitizeHostList(s.disabledHosts, 500),
     ignoredTerms: sanitizeStringList(s.ignoredTerms, 1000, 64)
   };
 }
@@ -124,11 +141,19 @@ export async function loadSettings() {
   return mergeSettings(res[SETTINGS_STORAGE_KEY] || res.zhorthoSettings || {});
 }
 
-export async function saveSettings(partial) {
-  const current = await loadSettings();
-  const next = mergeSettings({ ...current, ...partial });
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
-  }
-  return next;
+let saveQueue = Promise.resolve();
+
+export function saveSettings(partial) {
+  const run = async () => {
+    const current = await loadSettings();
+    const safePartial = partial && typeof partial === 'object' ? partial : {};
+    const next = mergeSettings({ ...current, ...safePartial });
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+    }
+    return next;
+  };
+  const task = saveQueue.then(run, run);
+  saveQueue = task.catch(() => {});
+  return task;
 }

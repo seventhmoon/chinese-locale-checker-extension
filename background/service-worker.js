@@ -124,6 +124,33 @@ chrome.runtime.onStartup.addListener(() => {
   setupContextMenus();
 });
 
+const MAX_IPC_TEXT_LENGTH = 50000;
+const MAX_PENDING_SELECTION_LENGTH = 15000;
+const MAX_QUERY_LENGTH = 256;
+const MAX_IGNORED_TERM_LENGTH = 64;
+const MAX_EXISTING_FINDINGS = 200;
+
+function clipString(val, maxLen) {
+  if (typeof val !== 'string') return '';
+  return val.length > maxLen ? val.slice(0, maxLen) : val;
+}
+
+function sanitizeExistingFindings(arr) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const start = Number.isInteger(item.start) ? item.start : -1;
+    const end = Number.isInteger(item.end) ? item.end : -1;
+    const found = typeof item.found === 'string' ? item.found.slice(0, 64) : '';
+    if (start >= 0 && end > start && found) {
+      out.push({ start, end, found });
+      if (out.length >= MAX_EXISTING_FINDINGS) break;
+    }
+  }
+  return out;
+}
+
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
   // Call sidePanel.open synchronously BEFORE any await to preserve Chrome's transient user gesture!
   const openSidePanelSync = () => {
@@ -143,10 +170,10 @@ chrome.contextMenus?.onClicked.addListener((info, tab) => {
 
   if (info.menuItemId === 'corrector-ai-check-selection') {
     const openPromise = openSidePanelSync();
-    if (info.selectionText) {
+    if (typeof info.selectionText === 'string' && info.selectionText.trim()) {
       chrome.storage.local.set({
         correctorAiPendingSelection: {
-          text: info.selectionText,
+          text: clipString(info.selectionText, MAX_PENDING_SELECTION_LENGTH),
           timestamp: Date.now()
         }
       });
@@ -158,8 +185,11 @@ chrome.contextMenus?.onClicked.addListener((info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || message.target === 'offscreen') return false;
+  if (!message || typeof message !== 'object' || message.target === 'offscreen') return false;
   if (sender?.id !== chrome.runtime.id) return false;
+
+  // Distinguish web-renderer content scripts (sender.tab present) from privileged extension UI pages
+  const isFromContentScript = Boolean(sender?.tab);
 
   (async () => {
     try {
@@ -170,14 +200,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'SAVE_SETTINGS': {
-          const settings = await saveSettings(message.settings || {});
+          const incoming = message.settings && typeof message.settings === 'object' ? message.settings : {};
+          // Content scripts in web tabs may only switch the active locale profile, never global security/host settings
+          const allowedPatch = isFromContentScript
+            ? (typeof incoming.profile === 'string' ? { profile: incoming.profile } : {})
+            : incoming;
+          const settings = await saveSettings(allowedPatch);
           sendResponse({ ok: true, settings });
           return;
         }
         case 'ADD_IGNORED_TERM': {
-          const term = String(message.term || '').trim();
+          const term = typeof message.term === 'string' ? message.term.trim() : '';
           const current = await loadSettings();
-          if (term && !current.ignoredTerms.includes(term)) {
+          if (term && term.length <= MAX_IGNORED_TERM_LENGTH && !current.ignoredTerms.includes(term)) {
             const next = await saveSettings({
               ignoredTerms: [...current.ignoredTerms, term]
             });
@@ -194,67 +229,94 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'AUDIT_TEXT': {
           const shards = await loadBundledShards();
-          const settings = message.options || (await loadSettings());
-          const findings = auditText(message.text || '', settings, shards);
+          const storedSettings = await loadSettings();
+          const text = clipString(message.text, MAX_IPC_TEXT_LENGTH);
+          const opts =
+            !isFromContentScript && message.options && typeof message.options === 'object'
+              ? { ...storedSettings, ...message.options }
+              : storedSettings;
+          const findings = auditText(text, opts, shards);
           sendResponse({ ok: true, findings });
           return;
         }
         case 'LOCALIZE_TEXT': {
+          if (isFromContentScript) {
+            sendResponse({ ok: false, error: 'LOCALIZE_TEXT is restricted to extension UI pages.' });
+            return;
+          }
           const shards = await loadBundledShards();
-          const result = localizeText(
-            message.text || '',
-            message.targetProfiles || ['zh-Hant-HK', 'zh-Hant-TW', 'zh-Hans-CN', 'zh-Hans-SG', 'zh-Hans-MY'],
-            message.standard || 'official',
-            shards
-          );
+          const text = clipString(message.text, MAX_IPC_TEXT_LENGTH);
+          const targetProfiles = Array.isArray(message.targetProfiles)
+            ? message.targetProfiles.slice(0, 10)
+            : ['zh-Hant-HK', 'zh-Hant-TW', 'zh-Hans-CN', 'zh-Hans-SG', 'zh-Hans-MY'];
+          const result = localizeText(text, targetProfiles, 'official', shards);
           sendResponse({ ok: true, result });
           return;
         }
         case 'LOOKUP_TERMS': {
+          if (isFromContentScript) {
+            sendResponse({ ok: false, error: 'LOOKUP_TERMS is restricted to extension UI pages.' });
+            return;
+          }
           const shards = await loadBundledShards();
-          const results = lookupTerms(message.query || '', message.standard || 'official', shards);
+          const query = clipString(message.query, MAX_QUERY_LENGTH);
+          const results = lookupTerms(query, 'official', shards);
           sendResponse({ ok: true, results });
           return;
         }
         case 'NANO_STATUS': {
+          if (isFromContentScript) {
+            sendResponse({ ok: false, error: 'NANO_STATUS is restricted to extension UI pages.' });
+            return;
+          }
           const status = await getNanoStatus();
           sendResponse(status);
           return;
         }
         case 'NANO_AUDIT': {
           const settings = await loadSettings();
-          if (!settings.useGeminiNano && !message.force) {
+          // Content scripts cannot bypass user opt-in via message.force
+          const allowForce = !isFromContentScript && Boolean(message.force);
+          if (!settings.useGeminiNano && !allowForce) {
             sendResponse({ ok: true, findings: [], status: 'disabled' });
             return;
           }
           const options = {
-            profile: message.options?.profile || settings.profile,
-            register: message.options?.register || settings.register,
-            standard: message.options?.standard || 'official',
+            profile: typeof message.options?.profile === 'string' ? message.options.profile : settings.profile,
+            register: typeof message.options?.register === 'string' ? message.options.register : settings.register,
+            standard: 'official',
             ignoredTerms: settings.ignoredTerms
           };
           const res = await runNanoAudit(
-            message.text || '',
+            clipString(message.text, MAX_IPC_TEXT_LENGTH),
             options,
-            message.existingFindings || []
+            sanitizeExistingFindings(message.existingFindings)
           );
           sendResponse(res);
           return;
         }
         case 'NANO_POLISH': {
+          if (isFromContentScript) {
+            sendResponse({ ok: false, error: 'NANO_POLISH is restricted to extension UI pages.' });
+            return;
+          }
           const settings = await loadSettings();
           const options = {
-            profile: message.options?.profile || settings.profile,
-            register: message.options?.register || settings.register,
-            standard: message.options?.standard || 'official'
+            profile: typeof message.options?.profile === 'string' ? message.options.profile : settings.profile,
+            register: typeof message.options?.register === 'string' ? message.options.register : settings.register,
+            standard: 'official'
           };
-          const res = await runNanoPolish(message.text || '', options);
+          const res = await runNanoPolish(clipString(message.text, MAX_IPC_TEXT_LENGTH), options);
           sendResponse(res);
           return;
         }
         case 'OPEN_SIDEPANEL': {
-          const tabId = message.tabId || sender?.tab?.id;
-          const windowId = message.windowId || sender?.tab?.windowId;
+          if (isFromContentScript) {
+            sendResponse({ ok: false, error: 'OPEN_SIDEPANEL is restricted to extension UI pages.' });
+            return;
+          }
+          const tabId = Number.isInteger(message.tabId) ? message.tabId : undefined;
+          const windowId = Number.isInteger(message.windowId) ? message.windowId : undefined;
           if (chrome.sidePanel?.open) {
             if (tabId) {
               await chrome.sidePanel.open({ tabId });
@@ -266,7 +328,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         default:
-          sendResponse({ ok: false, error: `Unknown message type: ${message.type}` });
+          sendResponse({ ok: false, error: `Unknown message type: ${String(message.type)}` });
       }
     } catch (err) {
       sendResponse({ ok: false, error: err?.message || String(err) });

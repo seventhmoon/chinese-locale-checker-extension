@@ -42,15 +42,6 @@ const dictInput = document.getElementById('dict-input');
 const btnDictAdd = document.getElementById('btn-dict-add');
 const dictList = document.getElementById('dict-list');
 
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function setupTabs() {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -70,7 +61,7 @@ function runCheckerAudit() {
     lastNanoFindings = [];
     chkSummary.textContent = 'Enter Chinese or Cantonese text to inspect.';
     btnFixAll.disabled = true;
-    chkResults.innerHTML = '';
+    chkResults.replaceChildren();
     return;
   }
 
@@ -86,6 +77,31 @@ function runCheckerAudit() {
   renderCheckerResults();
 }
 
+function createEmptyState(message, strongText = '') {
+  const div = document.createElement('div');
+  div.className = 'empty-state';
+  div.appendChild(document.createTextNode(message));
+  if (strongText) {
+    const strong = document.createElement('strong');
+    strong.textContent = strongText;
+    div.appendChild(strong);
+    div.appendChild(document.createTextNode('.'));
+  }
+  return div;
+}
+
+async function copyTextWithFeedback(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Copied!';
+  } catch {
+    btn.textContent = 'Copy failed';
+  }
+  setTimeout(() => {
+    btn.textContent = 'Copy';
+  }, 1200);
+}
+
 function renderCheckerResults() {
   const all = [...lastRuleFindings, ...lastNanoFindings].sort((a, b) => a.start - b.start);
   const certainCount = all.filter((f) => f.confidence === 'CERTAIN').length;
@@ -96,12 +112,12 @@ function renderCheckerResults() {
 
   if (all.length === 0) {
     chkSummary.textContent = `✓ Clean for ${chkProfile.value}`;
-    chkResults.innerHTML = `<div class="empty-state">No issues detected for <strong>${escapeHtml(chkProfile.value)}</strong>.</div>`;
+    chkResults.replaceChildren(createEmptyState('No issues detected for ', chkProfile.value));
     return;
   }
 
   chkSummary.textContent = `${certainCount} certain • ${advisoryCount} advisory/AI`;
-  chkResults.innerHTML = '';
+  chkResults.replaceChildren();
 
   for (const f of all) {
     const card = document.createElement('div');
@@ -116,20 +132,27 @@ function renderCheckerResults() {
     const pillText =
       f.source === 'gemini-nano' ? '✦ Gemini Nano' : f.confidence === 'CERTAIN' ? 'Certain' : 'Advisory';
 
-    card.innerHTML = `
-      <div class="issue-head">
-        <span style="font-size:11px;color:#64748b;font-weight:600;">L${f.line}:C${f.column} • ${escapeHtml(f.rule_id)}</span>
-        <span class="${pillCls}">${pillText}</span>
-      </div>
-      <div class="diff-line">
-        <span class="found-text">${escapeHtml(f.found)}</span>
-        <span style="color:#94a3b8;font-weight:700;">→</span>
-        <span class="chips"></span>
-      </div>
-      <p class="rationale">${escapeHtml(f.rationale)}</p>
-    `;
+    const head = document.createElement('div');
+    head.className = 'issue-head';
+    const locSpan = document.createElement('span');
+    locSpan.style.cssText = 'font-size:11px;color:#64748b;font-weight:600;';
+    locSpan.textContent = `L${f.line}:C${f.column} • ${f.rule_id}`;
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = pillCls;
+    badgeSpan.textContent = pillText;
+    head.append(locSpan, badgeSpan);
 
-    const chips = card.querySelector('.chips');
+    const diffLine = document.createElement('div');
+    diffLine.className = 'diff-line';
+    const foundSpan = document.createElement('span');
+    foundSpan.className = 'found-text';
+    foundSpan.textContent = f.found;
+    const arrowSpan = document.createElement('span');
+    arrowSpan.style.cssText = 'color:#94a3b8;font-weight:700;';
+    arrowSpan.textContent = '→';
+    const chips = document.createElement('span');
+    chips.className = 'chips';
+
     for (const opt of getSuggestionOptions(f.suggestion)) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -142,7 +165,13 @@ function renderCheckerResults() {
       });
       chips.appendChild(btn);
     }
+    diffLine.append(foundSpan, arrowSpan, chips);
 
+    const rationaleP = document.createElement('p');
+    rationaleP.className = 'rationale';
+    rationaleP.textContent = f.rationale;
+
+    card.append(head, diffLine, rationaleP);
     chkResults.appendChild(card);
   }
 }
@@ -248,8 +277,8 @@ async function runNanoPolishInWorkbench() {
 function runLocalizer() {
   const src = locInput.value;
   if (!src.trim()) {
-    locCarveouts.innerHTML = '';
-    locOutputs.innerHTML = '<div class="empty-state">Enter Chinese text above to localize across profiles.</div>';
+    locCarveouts.replaceChildren();
+    locOutputs.replaceChildren(createEmptyState('Enter Chinese text above to localize across profiles.'));
     return;
   }
 
@@ -257,29 +286,41 @@ function runLocalizer() {
   const res = localizeText(src, targets, 'official', shards);
 
   if (res.preserved_carveouts.length > 0) {
-    const spans = res.preserved_carveouts.map((c) => `「${escapeHtml(c.span)}」 (${escapeHtml(c.type)})`).join('、');
-    locCarveouts.innerHTML = `<div class="carveout-box"><strong>Protected Carve-Outs:</strong> ${spans}</div>`;
+    const box = document.createElement('div');
+    box.className = 'carveout-box';
+    const strong = document.createElement('strong');
+    strong.textContent = 'Protected Carve-Outs: ';
+    const spansText = res.preserved_carveouts.map((c) => `「${c.span}」 (${c.type})`).join('、');
+    box.append(strong, document.createTextNode(spansText));
+    locCarveouts.replaceChildren(box);
   } else {
-    locCarveouts.innerHTML = '';
+    locCarveouts.replaceChildren();
   }
 
-  locOutputs.innerHTML = '';
+  locOutputs.replaceChildren();
   for (const [pid, text] of Object.entries(res.localizations)) {
     const card = document.createElement('div');
     card.className = 'locale-card';
-    card.innerHTML = `
-      <div class="locale-head">
-        <span class="locale-tag">${escapeHtml(pid)}</span>
-        <button type="button" class="btn" style="padding:2px 7px;font-size:11px;">Copy</button>
-      </div>
-      <div class="locale-text" lang="${escapeHtml(pid)}">${escapeHtml(text)}</div>
-    `;
-    const copyBtn = card.querySelector('button');
-    copyBtn.addEventListener('click', async () => {
-      await navigator.clipboard.writeText(text);
-      copyBtn.textContent = 'Copied!';
-      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
-    });
+
+    const head = document.createElement('div');
+    head.className = 'locale-head';
+    const tag = document.createElement('span');
+    tag.className = 'locale-tag';
+    tag.textContent = pid;
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn';
+    copyBtn.style.cssText = 'padding:2px 7px;font-size:11px;';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', () => copyTextWithFeedback(text, copyBtn));
+    head.append(tag, copyBtn);
+
+    const localeText = document.createElement('div');
+    localeText.className = 'locale-text';
+    localeText.setAttribute('lang', pid);
+    localeText.textContent = text;
+
+    card.append(head, localeText);
     locOutputs.appendChild(card);
   }
 }
@@ -287,31 +328,52 @@ function runLocalizer() {
 function runGlossarySearch() {
   const q = glossQuery.value.trim();
   if (!q) {
-    glossResults.innerHTML = '<div class="empty-state">Type an English or Chinese term to compare across HK, MO, TW, CN, SG, MY.</div>';
+    glossResults.replaceChildren(
+      createEmptyState('Type an English or Chinese term to compare across HK, MO, TW, CN, SG, MY.')
+    );
     return;
   }
 
   const matches = lookupTerms(q, 'official', shards);
   if (matches.length === 0) {
-    glossResults.innerHTML = `<div class="empty-state">No bundled glossary entry matched "${escapeHtml(q)}".</div>`;
+    glossResults.replaceChildren(createEmptyState(`No bundled glossary entry matched "${q}".`));
     return;
   }
 
-  glossResults.innerHTML = '';
+  glossResults.replaceChildren();
   for (const item of matches) {
     const card = document.createElement('div');
     card.className = 'card';
-    const rows = Object.entries(item.translations)
-      .map(([pid, val]) => `<span class="term-prof">${escapeHtml(pid)}</span><span lang="${escapeHtml(pid)}">${escapeHtml(val)}</span>`)
-      .join('');
-    card.innerHTML = `
-      <div class="issue-head">
-        <strong>${escapeHtml(item.english)}</strong>
-        <span class="pill pill-advisory">${escapeHtml(item.category)}</span>
-      </div>
-      <div class="term-grid">${rows}</div>
-      ${item.notes ? `<p class="rationale" style="margin-top:6px;">${escapeHtml(item.notes)}</p>` : ''}
-    `;
+
+    const head = document.createElement('div');
+    head.className = 'issue-head';
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = item.english;
+    const catEl = document.createElement('span');
+    catEl.className = 'pill pill-advisory';
+    catEl.textContent = item.category;
+    head.append(titleEl, catEl);
+
+    const grid = document.createElement('div');
+    grid.className = 'term-grid';
+    for (const [pid, val] of Object.entries(item.translations)) {
+      const profSpan = document.createElement('span');
+      profSpan.className = 'term-prof';
+      profSpan.textContent = pid;
+      const valSpan = document.createElement('span');
+      valSpan.setAttribute('lang', pid);
+      valSpan.textContent = val;
+      grid.append(profSpan, valSpan);
+    }
+
+    card.append(head, grid);
+    if (item.notes) {
+      const notesP = document.createElement('p');
+      notesP.className = 'rationale';
+      notesP.style.marginTop = '6px';
+      notesP.textContent = item.notes;
+      card.appendChild(notesP);
+    }
     glossResults.appendChild(card);
   }
 }
@@ -319,21 +381,29 @@ function runGlossarySearch() {
 function renderDictionary() {
   const terms = settings.ignoredTerms || [];
   if (terms.length === 0) {
-    dictList.innerHTML = '<div class="empty-state" style="width:100%;">No ignored words yet.</div>';
+    const empty = createEmptyState('No ignored words yet.');
+    empty.style.width = '100%';
+    dictList.replaceChildren(empty);
     return;
   }
-  dictList.innerHTML = '';
+  dictList.replaceChildren();
   for (const term of terms) {
     const chip = document.createElement('span');
     chip.className = 'word-chip';
-    chip.innerHTML = `<span>${escapeHtml(term)}</span><button type="button" aria-label="Remove">×</button>`;
-    chip.querySelector('button').addEventListener('click', async () => {
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = term;
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.setAttribute('aria-label', 'Remove');
+    rmBtn.textContent = '×';
+    rmBtn.addEventListener('click', async () => {
       settings = await saveSettings({
         ignoredTerms: settings.ignoredTerms.filter((t) => t !== term)
       });
       renderDictionary();
       runCheckerAudit();
     });
+    chip.append(labelSpan, rmBtn);
     dictList.appendChild(chip);
   }
 }
@@ -366,7 +436,7 @@ async function init() {
   setupTabs();
   [shards, settings] = await Promise.all([loadBundledShards(), loadSettings()]);
 
-  chkProfile.innerHTML = '';
+  chkProfile.replaceChildren();
   for (const p of SUPPORTED_PROFILES) {
     const opt = document.createElement('option');
     opt.value = p.id;
@@ -405,11 +475,9 @@ async function init() {
     runCheckerAudit();
   });
 
-  btnCopyChk.addEventListener('click', async () => {
+  btnCopyChk.addEventListener('click', () => {
     if (!chkInput.value) return;
-    await navigator.clipboard.writeText(chkInput.value);
-    btnCopyChk.textContent = 'Copied!';
-    setTimeout(() => { btnCopyChk.textContent = 'Copy'; }, 1200);
+    copyTextWithFeedback(chkInput.value, btnCopyChk);
   });
 
   btnLocSample.addEventListener('click', () => {
