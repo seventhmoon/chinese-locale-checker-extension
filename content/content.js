@@ -1488,7 +1488,7 @@
           nanoFindings.length > 0
             ? `✦ Gemini Nano found ${nanoFindings.length} suggestion(s)`
             : '✦ Gemini Nano: looks natural';
-      } else if (resp?.status && resp.status !== 'disabled') {
+      } else if (resp?.status && resp.status !== 'disabled' && resp.status !== 'aborted') {
         nanoFindings = [];
         lastNanoStatusNote = resp.detail || `Gemini Nano: ${resp.status}`;
       }

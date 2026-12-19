@@ -358,13 +358,39 @@ export function validateNanoFindings(rawIssues, text, options = {}, existingFind
 }
 
 const NANO_INFERENCE_TIMEOUT_MS = 25000;
+const NANO_PARAGRAPH_CACHE_MAX = 120;
+const NANO_MAX_CLIP_LENGTH = 1500;
 
-function createInferenceSignal(externalSignal, timeoutMs = NANO_INFERENCE_TIMEOUT_MS) {
+/**
+ * Split text into non-empty paragraph slices with exact UTF-16 start/end offsets.
+ */
+export function splitAuditParagraphs(text) {
+  if (!text) return [];
+  const paragraphs = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const nl = text.indexOf('\n', cursor);
+    const end = nl === -1 ? text.length : nl;
+    if (end > cursor) {
+      const slice = text.slice(cursor, end);
+      if (slice.trim().length >= 4 && hasCJK(slice)) {
+        paragraphs.push({ text: slice, start: cursor, end });
+      }
+    }
+    if (nl === -1) break;
+    cursor = nl + 1;
+  }
+  return paragraphs;
+}
+
+function createInferenceSignal(externalSignal, internalController = null, timeoutMs = NANO_INFERENCE_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort(new Error('Local Gemini Nano inference timed out.'));
   }, timeoutMs);
   const onExternalAbort = () => controller.abort(externalSignal.reason);
+  const onInternalAbort = () => controller.abort(internalController.signal.reason);
+
   if (externalSignal) {
     if (externalSignal.aborted) {
       clearTimeout(timer);
@@ -373,6 +399,15 @@ function createInferenceSignal(externalSignal, timeoutMs = NANO_INFERENCE_TIMEOU
       externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
+  if (internalController) {
+    if (internalController.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort(internalController.signal.reason);
+    } else {
+      internalController.signal.addEventListener('abort', onInternalAbort, { once: true });
+    }
+  }
+
   return {
     signal: controller.signal,
     cleanup() {
@@ -380,12 +415,17 @@ function createInferenceSignal(externalSignal, timeoutMs = NANO_INFERENCE_TIMEOU
       if (externalSignal) {
         externalSignal.removeEventListener('abort', onExternalAbort);
       }
+      if (internalController) {
+        internalController.signal.removeEventListener('abort', onInternalAbort);
+      }
     }
   };
 }
 
 /**
  * Stateful session manager for on-device Gemini Nano inference.
+ * Includes an ephemeral in-memory paragraph LRU cache (never persisted to disk)
+ * and automatic AbortController cancellation of stale in-flight audits.
  */
 export class GeminiNanoManager {
   constructor(globalObj = globalThis) {
@@ -393,6 +433,31 @@ export class GeminiNanoManager {
     this.baseSession = null;
     this.baseSessionKey = null;
     this._sessionMutex = Promise.resolve();
+    this._paragraphCache = new Map();
+    this._activeAuditController = null;
+  }
+
+  _cacheGet(cacheKey) {
+    if (!this._paragraphCache.has(cacheKey)) return undefined;
+    const val = this._paragraphCache.get(cacheKey);
+    // Promote to MRU position
+    this._paragraphCache.delete(cacheKey);
+    this._paragraphCache.set(cacheKey, val);
+    return val;
+  }
+
+  _cacheSet(cacheKey, rawIssues) {
+    if (this._paragraphCache.has(cacheKey)) {
+      this._paragraphCache.delete(cacheKey);
+    } else if (this._paragraphCache.size >= NANO_PARAGRAPH_CACHE_MAX) {
+      const oldestKey = this._paragraphCache.keys().next().value;
+      if (oldestKey !== undefined) this._paragraphCache.delete(oldestKey);
+    }
+    this._paragraphCache.set(cacheKey, rawIssues);
+  }
+
+  clearCache() {
+    this._paragraphCache.clear();
   }
 
   async checkAvailability() {
@@ -468,17 +533,23 @@ export class GeminiNanoManager {
 
   _getWorkingSession(key, systemPrompt, signal) {
     const acquire = async () => {
+      if (signal?.aborted) {
+        const err = new Error('Local Gemini Nano audit aborted.');
+        err.name = 'AbortError';
+        throw err;
+      }
       if (this.baseSession && this.baseSessionKey === key && typeof this.baseSession.clone === 'function') {
         try {
           const cloned = await this.baseSession.clone(signal ? { signal } : undefined);
           return { session: cloned, ephemeral: true };
-        } catch {
+        } catch (err) {
+          if (err?.name === 'AbortError' || signal?.aborted) throw err;
           // Base session may have been invalidated; recreate below
-          this.destroy();
+          this._destroyBaseSession();
         }
       }
 
-      this.destroy();
+      this._destroyBaseSession();
       const created = await this._createSession(systemPrompt, null, signal);
       if (typeof created.clone === 'function') {
         this.baseSession = created;
@@ -486,7 +557,8 @@ export class GeminiNanoManager {
         try {
           const cloned = await this.baseSession.clone(signal ? { signal } : undefined);
           return { session: cloned, ephemeral: true };
-        } catch {
+        } catch (err) {
+          if (err?.name === 'AbortError' || signal?.aborted) throw err;
           // Fall through to single-use session to avoid context accumulation
           this.baseSession = null;
           this.baseSessionKey = null;
@@ -501,19 +573,39 @@ export class GeminiNanoManager {
 
   /**
    * Run local Gemini Nano contextual proofreading on Chinese/Cantonese text.
+   * Uses an ephemeral in-memory paragraph LRU cache so unchanged paragraphs skip inference,
+   * and aborts any superseded in-flight audit via AbortController.
    */
   async auditText(text, options = {}, existingFindings = [], shards = null, signal = undefined) {
     if (!text || !hasCJK(text) || text.trim().length < 4) {
       return { findings: [], status: 'skipped' };
     }
 
+    // Cancel any previous superseded in-flight audit so rapid typing doesn't queue stale prompts
+    if (this._activeAuditController) {
+      this._activeAuditController.abort(new Error('Superseded by newer audit request.'));
+    }
+    const auditController = new AbortController();
+    this._activeAuditController = auditController;
+
     const avail = await this.checkAvailability();
     if (avail.status !== 'available') {
+      if (this._activeAuditController === auditController) {
+        this._activeAuditController = null;
+      }
       return { findings: [], status: avail.status, detail: avail.detail };
     }
 
     // Cap single-pass input length to stay comfortably inside Gemini Nano's local context window
-    const clippedText = text.length > 1500 ? text.slice(0, 1500) : text;
+    const clippedText = text.length > NANO_MAX_CLIP_LENGTH ? text.slice(0, NANO_MAX_CLIP_LENGTH) : text;
+    const paragraphs = splitAuditParagraphs(clippedText);
+    if (paragraphs.length === 0) {
+      if (this._activeAuditController === auditController) {
+        this._activeAuditController = null;
+      }
+      return { findings: [], status: 'skipped' };
+    }
+
     const std = options.standard || 'official';
     const profileMeta = shards?.profiles_and_code?.profiles?.[options.profile] || null;
     const systemPrompt = buildAuditSystemPrompt({
@@ -524,57 +616,96 @@ export class GeminiNanoManager {
     });
 
     const key = `${options.profile}|${options.register}|${std}`;
-    const { signal: inferenceSignal, cleanup } = createInferenceSignal(signal);
-    let workingSession = null;
-    let ephemeral = false;
+    const { signal: inferenceSignal, cleanup } = createInferenceSignal(signal, auditController);
+
+    let cacheHits = 0;
+    let inferredParagraphs = 0;
+    const combinedRawIssues = [];
 
     try {
-      const acquired = await withTimeout(
-        this._getWorkingSession(key, systemPrompt, inferenceSignal),
-        NANO_INFERENCE_TIMEOUT_MS,
-        'Timed out creating local Gemini Nano session.'
-      );
-      workingSession = acquired.session;
-      ephemeral = acquired.ephemeral;
+      for (const para of paragraphs) {
+        if (inferenceSignal.aborted) {
+          return { findings: [], status: 'aborted' };
+        }
 
-      const userPrompt = buildAuditUserPrompt(clippedText, existingFindings);
-      let raw;
-      try {
-        raw = await withTimeout(
-          workingSession.prompt(userPrompt, {
-            responseConstraint: NANO_AUDIT_SCHEMA,
-            signal: inferenceSignal
-          }),
-          NANO_INFERENCE_TIMEOUT_MS,
-          'Timed out waiting for local Gemini Nano response.'
-        );
-      } catch (err) {
-        if (err?.name === 'AbortError' || inferenceSignal.aborted) throw err;
-        // Fallback for Chrome builds that do not support responseConstraint
-        raw = await withTimeout(
-          workingSession.prompt(userPrompt, { signal: inferenceSignal }),
-          NANO_INFERENCE_TIMEOUT_MS,
-          'Timed out waiting for local Gemini Nano response.'
-        );
+        const cacheKey = `${key}|${para.text}`;
+        const cachedIssues = this._cacheGet(cacheKey);
+        if (cachedIssues !== undefined) {
+          cacheHits += 1;
+          combinedRawIssues.push(...cachedIssues);
+          continue;
+        }
+
+        const paraExisting = Array.isArray(existingFindings)
+          ? existingFindings.filter(
+              (f) => Number.isInteger(f?.start) && f.start >= para.start && f.end <= para.end
+            )
+          : [];
+
+        let workingSession = null;
+        let ephemeral = false;
+        try {
+          const acquired = await withTimeout(
+            this._getWorkingSession(key, systemPrompt, inferenceSignal),
+            NANO_INFERENCE_TIMEOUT_MS,
+            'Timed out creating local Gemini Nano session.'
+          );
+          workingSession = acquired.session;
+          ephemeral = acquired.ephemeral;
+
+          const userPrompt = buildAuditUserPrompt(para.text, paraExisting);
+          let raw;
+          try {
+            raw = await withTimeout(
+              workingSession.prompt(userPrompt, {
+                responseConstraint: NANO_AUDIT_SCHEMA,
+                signal: inferenceSignal
+              }),
+              NANO_INFERENCE_TIMEOUT_MS,
+              'Timed out waiting for local Gemini Nano response.'
+            );
+          } catch (err) {
+            if (err?.name === 'AbortError' || inferenceSignal.aborted) throw err;
+            // Fallback for Chrome builds that do not support responseConstraint
+            raw = await withTimeout(
+              workingSession.prompt(userPrompt, { signal: inferenceSignal }),
+              NANO_INFERENCE_TIMEOUT_MS,
+              'Timed out waiting for local Gemini Nano response.'
+            );
+          }
+
+          const parsed = parseNanoIssuesResponse(raw);
+          this._cacheSet(cacheKey, parsed);
+          inferredParagraphs += 1;
+          combinedRawIssues.push(...parsed);
+        } finally {
+          if (ephemeral && workingSession) {
+            try {
+              workingSession.destroy?.();
+            } catch {
+              // ignore
+            }
+          }
+        }
       }
 
-      const parsed = parseNanoIssuesResponse(raw);
       const findings = validateNanoFindings(
-        parsed,
+        combinedRawIssues,
         clippedText,
         { ...options, standard: std },
         existingFindings,
         shards
       );
-      return { findings, status: 'ok' };
+      return { findings, status: 'ok', cacheHits, inferredParagraphs };
+    } catch (err) {
+      if (err?.name === 'AbortError' || inferenceSignal.aborted) {
+        return { findings: [], status: 'aborted' };
+      }
+      throw err;
     } finally {
       cleanup();
-      if (ephemeral && workingSession) {
-        try {
-          workingSession.destroy?.();
-        } catch {
-          // ignore
-        }
+      if (this._activeAuditController === auditController) {
+        this._activeAuditController = null;
       }
     }
   }
@@ -606,7 +737,7 @@ export class GeminiNanoManager {
         'Timed out creating local Gemini Nano polish session.'
       );
       const result = await withTimeout(
-        session.prompt(wrapUntrustedUserText(text.slice(0, 1500)), { signal: inferenceSignal }),
+        session.prompt(wrapUntrustedUserText(text.slice(0, NANO_MAX_CLIP_LENGTH)), { signal: inferenceSignal }),
         NANO_INFERENCE_TIMEOUT_MS,
         'Timed out waiting for local Gemini Nano polish response.'
       );
@@ -621,7 +752,7 @@ export class GeminiNanoManager {
     }
   }
 
-  destroy() {
+  _destroyBaseSession() {
     if (this.baseSession) {
       try {
         this.baseSession.destroy?.();
@@ -631,5 +762,13 @@ export class GeminiNanoManager {
       this.baseSession = null;
       this.baseSessionKey = null;
     }
+  }
+
+  destroy() {
+    if (this._activeAuditController) {
+      this._activeAuditController.abort(new Error('GeminiNanoManager destroyed.'));
+      this._activeAuditController = null;
+    }
+    this._destroyBaseSession();
   }
 }

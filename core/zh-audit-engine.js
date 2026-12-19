@@ -202,8 +202,27 @@ function getCompiledGlobalRegex(patternStr) {
   return re;
 }
 
+const SHARD_CARVEOUT_CACHE = new WeakMap();
+function getSortedGlobalCarveouts(shards) {
+  if (!shards || typeof shards !== 'object') return [];
+  let cached = SHARD_CARVEOUT_CACHE.get(shards);
+  if (!cached) {
+    const raw = [];
+    for (const item of shards.official?.preserved_carveouts || []) {
+      if (item.span_hant) raw.push(item.span_hant);
+      if (item.span_hans) raw.push(item.span_hans);
+    }
+    for (const c of shards.orthography?.japanese_kanji_bleed?.carveouts || []) {
+      if (c) raw.push(c);
+    }
+    cached = [...new Set(raw)].sort((a, b) => b.length - a.length);
+    SHARD_CARVEOUT_CACHE.set(shards, cached);
+  }
+  return cached;
+}
+
 function maskSpans(text, patterns) {
-  const chars = Array.from({ length: text.length }, (_, i) => text[i]);
+  let chars = null;
   for (const pat of patterns) {
     const re = new RegExp(pat.source, pat.flags.includes('g') ? pat.flags : pat.flags + 'g');
     let m;
@@ -212,18 +231,34 @@ function maskSpans(text, patterns) {
         re.lastIndex += 1;
         continue;
       }
+      if (!chars) {
+        chars = Array.from({ length: text.length }, (_, i) => text[i]);
+      }
       for (let i = m.index; i < m.index + m[0].length; i++) {
         if (chars[i] !== '\n') chars[i] = '\x00';
       }
     }
   }
-  return chars.join('');
+  return chars ? chars.join('') : text;
 }
 
-function maskLiterals(text, literals) {
+function maskLiterals(text, literals, alreadySorted = false) {
   if (!literals || literals.length === 0) return text;
+  // Fast path: avoid allocating/sorting when none of the literals appear in text
+  let anyHit = false;
+  for (let i = 0; i < literals.length; i++) {
+    const lit = literals[i];
+    if (lit && text.indexOf(lit) !== -1) {
+      anyHit = true;
+      break;
+    }
+  }
+  if (!anyHit) return text;
+
   const chars = Array.from({ length: text.length }, (_, i) => text[i]);
-  const sorted = [...new Set(literals)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const sorted = alreadySorted
+    ? literals
+    : [...new Set(literals)].filter(Boolean).sort((a, b) => b.length - a.length);
   for (const lit of sorted) {
     let start = 0;
     while (true) {
@@ -236,6 +271,32 @@ function maskLiterals(text, literals) {
     }
   }
   return chars.join('');
+}
+
+function buildLineStarts(text) {
+  const starts = [0];
+  let idx = text.indexOf('\n');
+  while (idx !== -1) {
+    starts.push(idx + 1);
+    idx = text.indexOf('\n', idx + 1);
+  }
+  return starts;
+}
+
+function offsetToLineColWithIndex(text, offset, lineStarts, baseLine = 1, baseCol = 1) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  const lineStart = lineStarts[lo];
+  const colPoints = Array.from(text.slice(lineStart, offset)).length;
+  return {
+    line: baseLine + lo,
+    column: (lo === 0 ? baseCol : 1) + colPoints
+  };
 }
 
 export function offsetToLineCol(text, offset, baseLine = 1, baseCol = 1) {
@@ -307,15 +368,11 @@ export function auditText(text, options = {}, shards) {
     work = maskSpans(work, KANA_HANGUL_SPAN_PATTERNS);
   }
 
-  // Carve-outs preserved across orthography/lexicon checks
-  const carveoutLiterals = [];
-  for (const item of shards.official.preserved_carveouts) {
-    carveoutLiterals.push(item.span_hant, item.span_hans);
-  }
-  carveoutLiterals.push(...shards.orthography.japanese_kanji_bleed.carveouts);
-  const workCarved = maskLiterals(work, carveoutLiterals);
+  // Carve-outs preserved across orthography/lexicon checks (pre-sorted & cached per shards)
+  const workCarved = maskLiterals(work, getSortedGlobalCarveouts(shards), true);
   const workNoTitles = maskSpans(workCarved, [/《[^》]+》/g]);
 
+  const lineStarts = buildLineStarts(text);
   const claimed = new Uint8Array(text.length);
   const findings = [];
 
@@ -330,7 +387,7 @@ export function auditText(text, options = {}, shards) {
     for (let i = start; i < end; i++) {
       claimed[i] = 1;
     }
-    const { line, column } = offsetToLineCol(text, start);
+    const { line, column } = offsetToLineColWithIndex(text, start, lineStarts);
     findings.push({
       id: `${ruleId}:${start}:${end}:${found}`,
       start,

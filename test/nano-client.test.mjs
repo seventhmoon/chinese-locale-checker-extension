@@ -211,3 +211,113 @@ test('buildAuditUserPrompt neutralizes prompt injection via untrusted existingFi
   const closingTags = prompt.match(/<\/user_text>/gi) || [];
   assert.equal(closingTags.length, 1);
 });
+
+test('GeminiNanoManager paragraph LRU cache skips inference for unchanged paragraphs', async () => {
+  let promptCalls = 0;
+  const mockGlobal = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        clone: async () => ({
+          prompt: async (userPrompt) => {
+            promptCalls += 1;
+            if (userPrompt.includes('再辦公室')) {
+              return JSON.stringify({
+                issues: [
+                  {
+                    found: '再辦公室',
+                    suggestion: '在辦公室',
+                    category: 'typo',
+                    rationale: 'Use locative 在.'
+                  }
+                ]
+              });
+            }
+            return '{"issues":[]}';
+          },
+          destroy: () => {}
+        }),
+        destroy: () => {}
+      })
+    }
+  };
+
+  const mgr = new GeminiNanoManager(mockGlobal);
+  const opts = { profile: 'zh-Hant-HK', register: 'formal_swc', standard: 'official' };
+
+  const first = await mgr.auditText('我今天再辦公室工作。\n明天去開會。', opts, [], shards);
+  assert.equal(first.status, 'ok');
+  assert.equal(first.cacheHits, 0);
+  assert.equal(first.inferredParagraphs, 2);
+  assert.equal(first.findings.length, 1);
+  assert.equal(promptCalls, 2);
+
+  // Edit only paragraph 2 -> paragraph 1 must hit cache, only paragraph 2 is inferred
+  const second = await mgr.auditText('我今天再辦公室工作。\n後天去香港開會。', opts, [], shards);
+  assert.equal(second.status, 'ok');
+  assert.equal(second.cacheHits, 1);
+  assert.equal(second.inferredParagraphs, 1);
+  assert.equal(second.findings.length, 1);
+  assert.equal(second.findings[0].found, '再辦公室');
+  assert.equal(promptCalls, 3);
+
+  // Full repeat -> 100% cache hit, zero extra prompts
+  const third = await mgr.auditText('我今天再辦公室工作。\n後天去香港開會。', opts, [], shards);
+  assert.equal(third.cacheHits, 2);
+  assert.equal(third.inferredParagraphs, 0);
+  assert.equal(promptCalls, 3);
+
+  mgr.destroy();
+});
+
+test('GeminiNanoManager aborts superseded in-flight audit via AbortController', async () => {
+  let sawAbortSignal = false;
+  let callIndex = 0;
+  const mockGlobal = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        clone: async () => ({
+          prompt: (_userPrompt, { signal } = {}) => {
+            const idx = ++callIndex;
+            if (idx === 1) {
+              return new Promise((resolve, reject) => {
+                const onAbort = () => {
+                  sawAbortSignal = true;
+                  const err = new Error('Aborted');
+                  err.name = 'AbortError';
+                  reject(err);
+                };
+                if (signal?.aborted) {
+                  onAbort();
+                  return;
+                }
+                signal?.addEventListener('abort', onAbort, { once: true });
+                setTimeout(() => resolve('{"issues":[]}'), 5000);
+              });
+            }
+            return Promise.resolve('{"issues":[]}');
+          },
+          destroy: () => {}
+        }),
+        destroy: () => {}
+      })
+    }
+  };
+
+  const mgr = new GeminiNanoManager(mockGlobal);
+  const opts = { profile: 'zh-Hant-HK', register: 'formal_swc', standard: 'official' };
+
+  const p1 = mgr.auditText('第一段慢速推理文字內容。', opts, [], shards);
+  // Let p1 enter prompt() before superseding it
+  await new Promise((r) => setTimeout(r, 20));
+  const p2 = mgr.auditText('第二段最新輸入文字內容。', opts, [], shards);
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(sawAbortSignal, true);
+  assert.equal(r1.status, 'aborted');
+  assert.equal(r2.status, 'ok');
+
+  mgr.destroy();
+});
+
