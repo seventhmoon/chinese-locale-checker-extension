@@ -279,3 +279,32 @@ test('localizeText safely preserves $ replacement patterns ($&, $\', $`, $$, %1$
     '请打开 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 检查 %1$s 及 __ZH_CARVEOUT_0__ 的软件设置'
   );
 });
+
+test('Synced 1-to-many traps, modern tech lexicon, and MIXED_CJK_BRACKETS match skill parity', () => {
+  const twSample = '我們采用新算法開發游戲，剩余時間請放松並檢查時鍾與折疊介面。';
+  const twFindings = auditText(twSample, { profile: 'zh-Hant-TW', standard: 'official' }, shards);
+  const twCertain = Object.fromEntries(
+    twFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+  );
+  assert.equal(twCertain['采用'], '採用');
+  assert.equal(twCertain['算法'], '演算法');
+  assert.equal(twCertain['游戲'], '遊戲');
+  assert.equal(twCertain['剩余'], '剩餘');
+  assert.equal(twCertain['放松'], '放鬆');
+  assert.equal(twCertain['時鍾'], '時鐘');
+  assert.equal(twCertain['折疊'], '摺疊');
+
+  const hkSample = '這個擴展程序使用人工智慧和雲存儲，請檢查(備註）並確認「設定】。';
+  const hkFindings = auditText(hkSample, { profile: 'zh-Hant-HK', standard: 'official' }, shards);
+  const hkCertain = Object.fromEntries(
+    hkFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+  );
+  const hkAdvisoryRules = new Set(
+    hkFindings.filter((f) => f.confidence === 'CONTEXT_DEPENDENT').map((f) => f.rule_id)
+  );
+  assert.equal(hkCertain['擴展程序'], '擴充功能');
+  assert.equal(hkCertain['人工智慧'], '人工智能');
+  assert.equal(hkCertain['雲存儲'], '雲端儲存');
+  assert.ok(hkAdvisoryRules.has('MIXED_CJK_BRACKETS'));
+});
+

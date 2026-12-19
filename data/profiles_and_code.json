@@ -322,6 +322,36 @@
       "found_group": 0,
       "suggestion": "Use 'Country/Region' or 'Country or region' in source UI strings (localizing to 國家/地區, 國家或地區, 国家/地区)",
       "rationale": "Standalone 'Country' labels create geopolitical compliance bugs when listing territories such as Hong Kong (HK), Macau (MO), or Taiwan (TW)."
+    },
+    {
+      "id": "NEXT_INTL_BARE_ZH",
+      "confidence": "CERTAIN",
+      "severity": "HIGH",
+      "category": "locale_routing",
+      "regex": "\\blocales\\s*:\\s*\\[[^\\]]*['\"]zh['\"][^\\]]*\\]",
+      "found_group": 0,
+      "suggestion": "Declare explicit script/region locales such as ['zh-Hant-HK', 'zh-Hant-TW', 'zh-Hans-CN', 'zh-Hans-SG'] instead of bare 'zh'",
+      "rationale": "Configuring bare 'zh' in Next.js / next-intl / vue-i18n locale arrays collapses Traditional and Simplified Chinese users into one route."
+    },
+    {
+      "id": "I18NEXT_BARE_ZH_LOAD",
+      "confidence": "CERTAIN",
+      "severity": "HIGH",
+      "category": "bcp47_parsing",
+      "regex": "\\bload\\s*:\\s*['\"]languageOnly['\"]",
+      "found_group": 0,
+      "suggestion": "Use load: 'currentOnly' or 'all' with explicit regional fallback chains (zh-Hant-HK -> zh-Hant-TW, zh-Hans-SG -> zh-Hans-CN)",
+      "rationale": "i18next load: 'languageOnly' strips script and region subtags from zh-Hant-HK / zh-Hant-TW / zh-Hans-CN, collapsing all Chinese variants into bare 'zh'."
+    },
+    {
+      "id": "FLUTTER_BARE_ZH_ARB",
+      "confidence": "CERTAIN",
+      "severity": "HIGH",
+      "category": "resource_packaging",
+      "regex": "\"@@locale\"\\s*:\\s*\"zh\"",
+      "found_group": 0,
+      "suggestion": "Use explicit script/region ARB locales such as \"zh_Hant_HK\", \"zh_Hant_TW\", \"zh_Hans_CN\", or \"zh_Hans_SG\"",
+      "rationale": "Bare \"@@locale\": \"zh\" in Flutter ARB catalogs cannot distinguish Traditional (Hant) from Simplified (Hans) Chinese."
     }
   ]
 }

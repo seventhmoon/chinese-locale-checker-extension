@@ -683,9 +683,8 @@ export function auditText(text, options = {}, shards) {
         if (twChar !== expected && !(standard === 'ui' && acceptedUi.has(twChar))) {
           const isTextbookAdvisory = Boolean(
             standard === 'official' &&
-              gv.HK_EDB_official &&
-              gv.HK_EDB_ui &&
-              gv.HK_EDB_official !== gv.HK_EDB_ui
+              (gv.advisory_in_official ||
+                (gv.HK_EDB_official && gv.HK_EDB_ui && gv.HK_EDB_official !== gv.HK_EDB_ui))
           );
           scanLiteral(
             gvBuf,
@@ -985,6 +984,28 @@ export function auditText(text, options = {}, shards) {
         'MEDIUM',
         'punctuation',
         `Simplified Chinese (${profileId}) uses double curly quotes '“…”' rather than corner brackets.`
+      );
+    }
+  }
+
+  // Mixed halfwidth/fullwidth or mismatched CJK bracket pairs
+  if (CJK_CHAR_RE.test(workCarved)) {
+    const mixedBracketPairs = [
+      { pattern: '\\([^()（）\\n]{1,40}）', open: '（', close: '）' },
+      { pattern: '（[^()（）\\n]{1,40}\\)', open: '（', close: '）' },
+      { pattern: '「[^「」【】\\n]{1,40}】', open: '「', close: '」' },
+      { pattern: '【[^「」【】\\n]{1,40}」', open: '【', close: '】' }
+    ];
+    for (const pair of mixedBracketPairs) {
+      scanRegex(
+        workCarved,
+        pair.pattern,
+        (m) => `${pair.open}${m[0].slice(1, -1)}${pair.close}`,
+        'MIXED_CJK_BRACKETS',
+        'CONTEXT_DEPENDENT',
+        'LOW',
+        'punctuation',
+        `Mismatched bracket pair; use matching '${pair.open}…${pair.close}'.`
       );
     }
   }

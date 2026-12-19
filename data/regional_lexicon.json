@@ -516,6 +516,146 @@
         "zh-Hant-HK": ["公交車"],
         "zh-Hant-TW": ["公交車"]
       }
+    },
+    {
+      "id": "artificial_intelligence",
+      "english": "artificial intelligence (AI)",
+      "category": "computing",
+      "variants": {
+        "zh-Hant-HK": "人工智能",
+        "zh-Hant-MO": "人工智能",
+        "zh-Hant-TW": "人工智慧",
+        "zh-Hans-CN": "人工智能",
+        "zh-Hans-SG": "人工智能",
+        "zh-Hans-MY": "人工智能"
+      },
+      "forbidden_by_profile": {
+        "zh-Hant-HK": ["人工智慧"],
+        "zh-Hant-TW": ["人工智能"]
+      }
+    },
+    {
+      "id": "algorithm",
+      "english": "algorithm",
+      "category": "computing",
+      "variants": {
+        "zh-Hant-HK": "演算法",
+        "zh-Hant-MO": "演算法",
+        "zh-Hant-TW": "演算法",
+        "zh-Hans-CN": "算法",
+        "zh-Hans-SG": "算法",
+        "zh-Hans-MY": "算法"
+      },
+      "forbidden_by_profile": {
+        "zh-Hant-TW": ["算法"]
+      }
+    },
+    {
+      "id": "cloud_storage",
+      "english": "cloud storage",
+      "category": "computing",
+      "variants": {
+        "zh-Hant-HK": "雲端儲存",
+        "zh-Hant-MO": "雲端儲存",
+        "zh-Hant-TW": "雲端儲存",
+        "zh-Hans-CN": "云存储",
+        "zh-Hans-SG": "云端存储",
+        "zh-Hans-MY": "云端存储"
+      },
+      "forbidden_by_profile": {
+        "zh-Hant-HK": ["雲存儲"],
+        "zh-Hant-TW": ["雲存儲"]
+      }
+    },
+    {
+      "id": "browser_extension",
+      "english": "browser extension",
+      "category": "software_ui",
+      "variants": {
+        "zh-Hant-HK": "擴充功能",
+        "zh-Hant-MO": "擴充功能",
+        "zh-Hant-TW": "擴充功能",
+        "zh-Hans-CN": "扩展程序",
+        "zh-Hans-SG": "扩展程序",
+        "zh-Hans-MY": "扩展程序"
+      },
+      "forbidden_by_profile": {
+        "zh-Hant-HK": ["擴展程序"],
+        "zh-Hant-TW": ["擴展程序"]
+      }
+    },
+    {
+      "id": "motorcycle",
+      "english": "motorcycle",
+      "category": "everyday",
+      "variants": {
+        "zh-Hant-HK": "電單車",
+        "zh-Hant-MO": "電單車",
+        "zh-Hant-TW": "機車",
+        "zh-Hans-CN": "摩托车",
+        "zh-Hans-SG": "电单车",
+        "zh-Hans-MY": "电单车"
+      },
+      "forbidden_by_profile": {
+        "zh-Hant-HK": ["摩托車"],
+        "zh-Hant-TW": ["電單車"]
+      }
+    },
+    {
+      "id": "truck_lorry",
+      "english": "truck / lorry",
+      "category": "everyday",
+      "variants": {
+        "zh-Hant-HK": "貨車",
+        "zh-Hant-MO": "貨車",
+        "zh-Hant-TW": "貨車",
+        "zh-Hans-CN": "卡车",
+        "zh-Hans-SG": "罗厘",
+        "zh-Hans-MY": "罗厘"
+      },
+      "notes": "Singapore and Malaysia Simplified Chinese widely use '罗厘' (loanword from Malay/English 'lorry')."
+    },
+    {
+      "id": "wet_market",
+      "english": "wet market",
+      "category": "everyday",
+      "variants": {
+        "zh-Hant-HK": "街市",
+        "zh-Hant-MO": "街市",
+        "zh-Hant-TW": "菜市場",
+        "zh-Hans-CN": "菜市场",
+        "zh-Hans-SG": "巴刹",
+        "zh-Hans-MY": "巴刹"
+      },
+      "notes": "Singapore and Malaysia Simplified Chinese use '巴刹' (from Malay 'pasar')."
+    },
+    {
+      "id": "public_housing_sg",
+      "english": "public housing",
+      "category": "everyday",
+      "variants": {
+        "zh-Hant-HK": "公屋",
+        "zh-Hant-MO": "社屋",
+        "zh-Hant-TW": "社會住宅",
+        "zh-Hans-CN": "公租房",
+        "zh-Hans-SG": "组屋",
+        "zh-Hans-MY": "组屋"
+      },
+      "notes": "Singapore HDB flats and Malaysia public flats are referred to as '组屋'; Hong Kong public rental housing is '公屋'."
+    },
+    {
+      "id": "senior_citizen",
+      "english": "senior citizen / elderly",
+      "category": "everyday",
+      "variants": {
+        "zh-Hant-HK": "長者",
+        "zh-Hant-MO": "長者",
+        "zh-Hant-TW": "長輩",
+        "zh-Hans-CN": "老年人",
+        "zh-Hans-SG": "乐龄人士",
+        "zh-Hans-MY": "乐龄人士"
+      },
+      "notes": "Singapore and Malaysia official and civic copy standardizes on '乐龄人士' ('senior citizens')."
     }
   ]
 }
