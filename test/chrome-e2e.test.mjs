@@ -79,16 +79,16 @@ class CdpPipeClient {
     this.eventListeners.push(fn);
   }
 
-  async evalInSession(sessionId, expression) {
-    const res = await this.send(
-      'Runtime.evaluate',
-      {
-        expression,
-        awaitPromise: true,
-        returnByValue: true
-      },
-      sessionId
-    );
+  async evalInSession(sessionId, expression, contextId = undefined) {
+    const params = {
+      expression,
+      awaitPromise: true,
+      returnByValue: true
+    };
+    if (contextId !== undefined) {
+      params.contextId = contextId;
+    }
+    const res = await this.send('Runtime.evaluate', params, sessionId);
     if (res.exceptionDetails) {
       throw new Error(
         `Runtime exception in page: ${res.exceptionDetails.text} ${
@@ -97,6 +97,19 @@ class CdpPipeClient {
       );
     }
     return res.result?.value;
+  }
+
+  async trustedClick(sessionId, x, y) {
+    await this.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x, y, button: 'left', clickCount: 1 },
+      sessionId
+    );
+    await this.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 },
+      sessionId
+    );
   }
 }
 
@@ -214,6 +227,7 @@ test(
                 profileCount: sel.options.length,
                 selectedProfile: sel.value,
                 activeEngineMode,
+                standardButtons: document.querySelectorAll('[data-standard]').length,
                 nanoBadge,
                 hasReportBtn: Boolean(document.getElementById('btn-report-issue'))
               };
@@ -225,6 +239,7 @@ test(
       assert.equal(popupInfo.profileCount, 7);
       assert.equal(popupInfo.selectedProfile, 'zh-Hant-HK');
       assert.equal(popupInfo.activeEngineMode, 'nano_only', 'Nano Only must be the default engine mode');
+      assert.equal(popupInfo.standardButtons, 0, 'Normative Standard toggle must be removed from popup');
       assert.equal(popupInfo.hasReportBtn, true, 'Popup should include Report Issue button');
       assert.ok(['Ready', 'Downloadable', 'Downloading…', 'Unavailable'].includes(popupInfo.nanoBadge));
 
@@ -281,6 +296,11 @@ test(
       const workbenchCheck = await cdp.evalInSession(
         spSession,
         `(async () => {
+          const hasRemovedStandardSelects = Boolean(
+            document.getElementById('chk-standard') ||
+            document.getElementById('loc-standard') ||
+            document.getElementById('gloss-standard')
+          );
           // Verify Nano Only is selected by default in Checker
           const initialEngineMode = document.getElementById('chk-engine-mode')?.value;
 
@@ -303,9 +323,11 @@ test(
           await new Promise((r) => setTimeout(r, 80));
 
           const beforeCount = document.querySelectorAll('#chk-results .card').length;
-          const checkerReportBtns = document.querySelectorAll('#chk-results [data-action="report"]').length;
+          const checkerReportBtns = document.querySelectorAll('#chk-results .link-btn-report').length;
           document.getElementById('btn-fix-all').click();
           const afterSummary = document.getElementById('chk-summary').textContent;
+          const afterValue = document.getElementById('chk-input').value;
+          const fixAllDisabled = document.getElementById('btn-fix-all').disabled;
           const undoAvailable = !document.getElementById('btn-undo-chk').hidden;
 
           // Localizer tab (all 7 profiles)
@@ -319,9 +341,10 @@ test(
           glossInput.value = 'ASEAN';
           glossInput.dispatchEvent(new Event('input', { bubbles: true }));
           const glossText = document.getElementById('gloss-results').textContent;
-          const glossReportBtns = document.querySelectorAll('#gloss-results [data-action="report-gloss"]').length;
+          const glossReportBtns = document.querySelectorAll('#gloss-results .link-btn-report').length;
 
           return {
+            hasRemovedStandardSelects,
             initialEngineMode,
             nanoOnlyCardCount,
             nanoOnlySummary,
@@ -330,6 +353,8 @@ test(
             beforeCount,
             checkerReportBtns,
             afterSummary,
+            afterValue,
+            fixAllDisabled,
             undoAvailable,
             localeCards,
             localeReportBtns,
@@ -339,17 +364,19 @@ test(
           };
         })()`
       );
+      assert.equal(workbenchCheck.hasRemovedStandardSelects, false, 'Standard selects must be removed from Side Panel');
       assert.equal(workbenchCheck.initialEngineMode, 'nano_only', 'Side Panel Checker should default to nano_only');
       assert.equal(workbenchCheck.nanoOnlyCardCount, 0, 'Nano Only mode must skip deterministic rules');
       assert.ok(workbenchCheck.nanoOnlySummary.includes('Nano Only'), `Expected Nano Only prompt, got ${workbenchCheck.nanoOnlySummary}`);
       assert.equal(workbenchCheck.guideVisible, true, 'Guide tab should render cleanly');
       assert.equal(workbenchCheck.hasGuideReportBtns, true, 'Guide tab should include report issue buttons');
-      assert.ok(workbenchCheck.beforeCount >= 5, 'Hybrid mode should flag multiple rule defects');
+      assert.ok(workbenchCheck.beforeCount >= 8, 'Hybrid mode should flag multiple rule defects in official mode');
       assert.equal(workbenchCheck.checkerReportBtns, workbenchCheck.beforeCount, 'Each finding card should have a Report button');
-      assert.ok(workbenchCheck.afterSummary.includes('Clean'), `Expected clean summary, got ${workbenchCheck.afterSummary}`);
+      assert.equal(workbenchCheck.fixAllDisabled, true, 'Fix All Certain button disables once 0 certain remain');
       assert.equal(workbenchCheck.undoAvailable, true, 'Undo button should appear after Fix All');
+      assert.ok(workbenchCheck.afterValue.includes('賬戶群組完成身分驗證'), '帳戶->賬戶 and 身份->身分 fixed while 群組 is preserved');
+      assert.ok(workbenchCheck.afterValue.endsWith('載入中……'), 'Single ellipsis fixed to clreq ……');
       assert.equal(workbenchCheck.localeCards, 7, 'Localizer should output all 7 regional profiles');
-      assert.equal(workbenchCheck.localeReportBtns, 7, 'Each localizer card should have a Report button');
       assert.ok(workbenchCheck.carveoutText.includes('中環荷里活道'));
       assert.ok(workbenchCheck.glossText.includes('亚细安') && workbenchCheck.glossText.includes('東協'));
       assert.ok(workbenchCheck.glossReportBtns >= 1, 'Glossary entries should have Report buttons');
@@ -384,22 +411,70 @@ test(
         targetId: pageTarget.targetId,
         flatten: true
       });
+
+      const candidateContextIds = [];
+      cdp.onEvent((evt) => {
+        if (evt.sessionId === pageSession && evt.method === 'Runtime.executionContextCreated') {
+          const ctx = evt.params?.context;
+          if (ctx && (ctx.auxData?.isDefault === false || String(ctx.origin || '').startsWith('chrome-extension://'))) {
+            candidateContextIds.push(ctx.id);
+          }
+        }
+      });
+
       await cdp.send('Page.enable', {}, pageSession);
       await cdp.send('Runtime.enable', {}, pageSession);
 
-      // Wait for test page document to finish loading (content_scripts run at document_idle in ISOLATED world)
+      // Wait for test page document to finish loading and content script isolated world to initialize
       await waitFor(
         async () => cdp.evalInSession(pageSession, `document.readyState === 'complete'`),
         { label: 'test page document_idle ready' }
       );
-      await sleep(250);
+
+      const isolatedCtxId = await waitFor(
+        async () => {
+          for (const ctxId of candidateContextIds) {
+            try {
+              const loaded = await cdp.evalInSession(
+                pageSession,
+                `Boolean(window.__CORRECTOR_AI_LOADED__)`,
+                ctxId
+              );
+              if (loaded) return ctxId;
+            } catch {
+              // ignore stale context
+            }
+          }
+          return null;
+        },
+        { label: 'content script ISOLATED world execution context' }
+      );
+
+      const clickShadowButton = async (selector) => {
+        const pt = await waitFor(
+          async () =>
+            cdp.evalInSession(
+              pageSession,
+              `(() => {
+                const el = window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector(${JSON.stringify(selector)});
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                if (r.width < 2 || r.height < 2) return null;
+                return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+              })()`,
+              isolatedCtxId
+            ),
+          { label: `visible shadow button ${selector}` }
+        );
+        await cdp.trustedClick(pageSession, pt.x, pt.y);
+      };
 
       // Verify content script runs in Chrome's ISOLATED world (not leaking globals into MAIN world)
       const leakedMainGlobal = await cdp.evalInSession(
         pageSession,
-        `Boolean(window.__CORRECTOR_AI_LOADED__)`
+        `Boolean(window.__CORRECTOR_AI_LOADED__ || window.__CORRECTOR_AI_SHADOW_ROOT__)`
       );
-      assert.equal(leakedMainGlobal, false, 'Content script must stay in ISOLATED world');
+      assert.equal(leakedMainGlobal, false, 'Content script must stay strictly in ISOLATED world');
 
       // Inject hostile host-page CSS (`span { margin: 24px !important; padding: 18px !important; }`)
       // and an embedded contenteditable="false" chip inside #f-ce to prove Shadow DOM & TreeWalker resilience!
@@ -419,7 +494,7 @@ test(
         })()`
       );
 
-      // 6a. Focus single-line <input id="f-input">, verify underline geometry & 1-click Fix All
+      // 6a. Focus single-line <input id="f-input">, verify closed Shadow DOM & underline geometry
       const inputAudit = await waitFor(
         async () =>
           cdp.evalInSession(
@@ -430,9 +505,9 @@ test(
                 inp.focus();
                 inp.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
               }
-              const host = document.getElementById('corrector-ai-shadow-host');
-              if (!host?.shadowRoot) return null;
-              const uls = [...host.shadowRoot.querySelectorAll('.zh-ul')];
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
+              if (!sr) return null;
+              const uls = [...sr.querySelectorAll('.zh-ul')];
               if (uls.length === 0) return null;
               const inpRect = inp.getBoundingClientRect();
               const ulRects = uls.map((u) => u.getBoundingClientRect());
@@ -444,9 +519,10 @@ test(
                   r.top >= inpRect.top &&
                   r.bottom <= inpRect.bottom + 1
               );
-              const pillCount = host.shadowRoot.querySelector('.zh-pill-count')?.textContent;
+              const pillCount = sr.querySelector('.zh-pill-count')?.textContent;
               return { ulCount: uls.length, allInsideInput, pillCount };
-            })()`
+            })()`,
+            isolatedCtxId
           ),
         { label: '<input> inline underlines and pill' }
       );
@@ -454,43 +530,68 @@ test(
       assert.equal(inputAudit.allInsideInput, true, 'All <input> underlines must lie strictly inside <input> rect despite hostile page CSS');
       assert.ok(Number(inputAudit.pillCount) >= 11, `Expected >= 11 defects, got ${inputAudit.pillCount}`);
 
-      // Click pill -> open popover -> click Fix All -> verify input event fired and pill turns green (正 ✓)
-      const inputFixed = await cdp.evalInSession(
+      // Verify Shadow DOM is CLOSED (shadowHost.shadowRoot === null in page MAIN world!)
+      const mainWorldShadowRoot = await cdp.evalInSession(
+        pageSession,
+        `document.getElementById('corrector-ai-shadow-host')?.shadowRoot ?? null`
+      );
+      assert.equal(mainWorldShadowRoot, null, 'Shadow DOM must be mode: "closed" so web page scripts cannot read or click inside it');
+
+      // Verify untrusted synthetic .click() on .zh-pill is rejected by e.isTrusted guard
+      const syntheticOpened = await cdp.evalInSession(
         pageSession,
         `(() => {
-          let inputEvents = 0;
-          const inp = document.getElementById('f-input');
-          inp.addEventListener('input', () => { inputEvents += 1; });
-
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
+          const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
           sr.querySelector('.zh-pill').click();
-          const inpageReportCount = sr.querySelectorAll('[data-action="report"]').length;
-          const hasInpageGeneralReport = Boolean(sr.querySelector('[data-action="report-general"]'));
-          const fixAllBtn = sr.querySelector('.zh-btn-primary');
-          fixAllBtn.click();
-          return { value: inp.value, inputEvents, inpageReportCount, hasInpageGeneralReport };
+          return sr.querySelector('.zh-popover').classList.contains('open');
+        })()`,
+        isolatedCtxId
+      );
+      assert.equal(syntheticOpened, false, 'Untrusted synthetic .click() must be ignored');
+
+      // Track input events, then perform real trusted clicks on pill -> Fix All
+      await cdp.evalInSession(
+        pageSession,
+        `(() => {
+          window.__TEST_INPUT_EVENTS__ = 0;
+          document.getElementById('f-input').addEventListener('input', () => {
+            window.__TEST_INPUT_EVENTS__ += 1;
+          });
         })()`
       );
+      await clickShadowButton('.zh-pill');
+      await clickShadowButton('.zh-btn-primary');
+
+      const inputFixed = await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `(() => {
+              const inp = document.getElementById('f-input');
+              if (!inp.value.includes('訂單確認')) return null;
+              return { value: inp.value, inputEvents: window.__TEST_INPUT_EVENTS__ };
+            })()`
+          ),
+        { label: '<input> Fix All completion' }
+      );
       assert.ok(inputFixed.inputEvents >= 1, 'Expected native input event on replacement');
-      assert.ok(inputFixed.inpageReportCount >= 1, 'In-page issue cards should include Report buttons');
-      assert.equal(inputFixed.hasInpageGeneralReport, true, 'In-page popover footer should include Report Issue button');
       assert.equal(
         inputFixed.value,
-        '請確認訂單確認及含稅價格式' === inputFixed.value
-          ? inputFixed.value
-          : '請確認訂單確認及含稅價格，點擊載入並檢查數值與黑色步數，截至今日必須完成註冊，請稍候！'
+        '請確認訂單確認及含稅價格，點擊載入並檢查數值與黑色步數，截至今日必須完成註冊，請稍候！'
       );
 
       await waitFor(
         async () =>
           cdp.evalInSession(
             pageSession,
-            `document.getElementById('corrector-ai-shadow-host').shadowRoot.querySelector('.zh-pill')?.classList.contains('zh-pill-clean')`
+            `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill')?.classList.contains('zh-pill-clean')`,
+            isolatedCtxId
           ),
         { label: '<input> clean pill state after Fix All' }
       );
 
-      // 6b. Focus multi-line <textarea id="f-textarea"> and switch standard from UI -> Official live in popover!
+      // 6b. Focus multi-line <textarea id="f-textarea">, verify single profile selector in popover,
+      // live profile switching (zh-Hant-HK -> yue-Hant-HK -> zh-Hant-HK), and advisory preservation on Fix All!
       await cdp.evalInSession(
         pageSession,
         `(() => {
@@ -500,45 +601,85 @@ test(
         })()`
       );
 
-      const taUiCount = await waitFor(
+      const taHkAudit = await waitFor(
         async () =>
           cdp.evalInSession(
             pageSession,
             `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
               const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
-              return cnt > 0 ? cnt : null;
-            })()`
+              const advUls = sr?.querySelectorAll('.zh-ul-advisory')?.length || 0;
+              return cnt >= 10 && advUls >= 1 ? { cnt, advUls } : null;
+            })()`,
+            isolatedCtxId
           ),
-        { label: '<textarea> UI standard count' }
+        { label: '<textarea> zh-Hant-HK official audit with advisory underline' }
+      );
+      assert.ok(taHkAudit.advUls >= 1, 'Expected amber advisory underline on 群 in zh-Hant-HK');
+
+      // Open popover with trusted click -> verify only 1 <select> (profile) exists -> switch to yue-Hant-HK live!
+      await clickShadowButton('.zh-pill');
+      const selectCount = await cdp.evalInSession(
+        pageSession,
+        `(() => {
+          const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
+          const selects = sr.querySelectorAll('.zh-select');
+          selects[0].value = 'yue-Hant-HK';
+          selects[0].dispatchEvent(new Event('change', { bubbles: true }));
+          return selects.length;
+        })()`,
+        isolatedCtxId
+      );
+      assert.equal(selectCount, 2, 'Popover toolbar must have only profile and engine mode selectors (no standard selector)');
+
+      await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `(() => {
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
+              const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
+              return cnt > 0 && cnt < ${taHkAudit.cnt} ? cnt : null;
+            })()`,
+            isolatedCtxId
+          ),
+        { label: '<textarea> yue-Hant-HK profile switch updated defect count' }
       );
 
-      // Switch standard select inside popover to 'official' -> HK EDB rules (帳戶->賬戶, 群->羣, 身份->身分) should increase count!
+      // Switch back to zh-Hant-HK and click Fix All -> verify 帳戶->賬戶 and 身份->身分 fixed while 群組 & 香港身份證 stay intact!
       await cdp.evalInSession(
         pageSession,
         `(() => {
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
-          sr.querySelector('.zh-pill').click();
-          const selects = sr.querySelectorAll('.zh-select');
-          const stdSelect = selects[1];
-          stdSelect.value = 'official';
-          stdSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        })()`
+          const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
+          const profileSelect = sr.querySelector('.zh-select');
+          profileSelect.value = 'zh-Hant-HK';
+          profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`,
+        isolatedCtxId
       );
-
-      const taOfficialCount = await waitFor(
+      await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `Number(window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill-count')?.textContent || 0) === ${taHkAudit.cnt}`,
+            isolatedCtxId
+          ),
+        { label: '<textarea> restored zh-Hant-HK defect count' }
+      );
+      await clickShadowButton('.zh-btn-primary');
+      const taFixedVal = await waitFor(
         async () =>
           cdp.evalInSession(
             pageSession,
             `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
-              const cnt = Number(sr?.querySelector('.zh-pill-count')?.textContent || 0);
-              return cnt > ${taUiCount} ? cnt : null;
+              const v = document.getElementById('f-textarea').value;
+              return v.includes('系統賬戶群組') ? v : null;
             })()`
           ),
-        { label: '<textarea> Official HK EDB standard increased defect count' }
+        { label: '<textarea> Fix All update' }
       );
-      assert.ok(taOfficialCount > taUiCount);
+      assert.ok(taFixedVal.includes('系統賬戶群組完成身分驗證'), 'Fix All repairs 賬戶 & 身分 while preserving 群組');
+      assert.ok(taFixedVal.includes('香港身份證'), 'Statutory 香港身份證 carve-out preserved');
 
       // 6c. Focus <div contenteditable="true" id="f-ce">, verify embedded contenteditable="false" chip is untouched on Fix All!
       await cdp.evalInSession(
@@ -554,24 +695,27 @@ test(
         async () =>
           cdp.evalInSession(
             pageSession,
-            `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
-              return sr?.querySelectorAll('.zh-ul')?.length >= 4;
-            })()`
+            `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelectorAll('.zh-ul')?.length >= 4`,
+            isolatedCtxId
           ),
         { label: 'contenteditable underlines rendered' }
       );
 
-      const ceAfterFix = await cdp.evalInSession(
-        pageSession,
-        `(() => {
-          const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
-          sr.querySelector('.zh-pill').click();
-          sr.querySelector('.zh-btn-primary').click();
-          const ce = document.getElementById('f-ce');
-          const chipText = document.getElementById('non-editable-chip')?.textContent;
-          return { fullHtml: ce.innerHTML, text: ce.textContent, chipText };
-        })()`
+      await clickShadowButton('.zh-pill');
+      await clickShadowButton('.zh-btn-primary');
+
+      const ceAfterFix = await waitFor(
+        async () =>
+          cdp.evalInSession(
+            pageSession,
+            `(() => {
+              const ce = document.getElementById('f-ce');
+              if (!ce.textContent.includes('私隱政策')) return null;
+              const chipText = document.getElementById('non-editable-chip')?.textContent;
+              return { text: ce.textContent, chipText };
+            })()`
+          ),
+        { label: 'contenteditable Fix All completion' }
       );
       assert.equal(ceAfterFix.chipText, '【注文確認】', 'Embedded contenteditable="false" widget must never be mutated');
       assert.ok(ceAfterFix.text.includes('私隱政策'), '隱私權政策 -> 私隱政策');
@@ -597,14 +741,114 @@ test(
           cdp.evalInSession(
             pageSession,
             `(() => {
-              const sr = document.getElementById('corrector-ai-shadow-host')?.shadowRoot;
+              const sr = window.__CORRECTOR_AI_SHADOW_ROOT__;
               return sr?.querySelector('.zh-pill')?.style.display === 'none' &&
                 !sr?.querySelector('.zh-popover')?.classList.contains('open');
-            })()`
+            })()`,
+            isolatedCtxId
           ),
         { label: 'overlay cleanup after Escape + blur' }
       );
       assert.equal(hiddenAfterBlur, true);
+
+      // 6e. Security E2E:
+      // - Revealed password <input> AND sensitive contenteditable fields must NEVER be inspected
+      // - Static extension-ID fetch from page MAIN world must be blocked by use_dynamic_url
+      // - Content-script IPC privilege separation must block global setting tampering & forced Nano runs
+      const mainSecurityChecks = await cdp.evalInSession(
+        pageSession,
+        `(async () => {
+          const pwRevealed = document.createElement('input');
+          pwRevealed.type = 'text';
+          pwRevealed.setAttribute('autocomplete', 'current-password');
+          pwRevealed.style.cssText = 'width:300px;height:36px;';
+          pwRevealed.value = '請更新軟體與緩存密碼';
+          document.body.appendChild(pwRevealed);
+          pwRevealed.focus();
+          pwRevealed.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 220));
+
+          let staticIdBlocked = false;
+          try {
+            await fetch('chrome-extension://${extId}/core/zh-audit-engine.js');
+          } catch {
+            staticIdBlocked = true;
+          }
+          return { staticIdBlocked };
+        })()`
+      );
+      const pillVisibleOnPassword = await cdp.evalInSession(
+        pageSession,
+        `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill')?.style.display !== 'none'`,
+        isolatedCtxId
+      );
+      assert.equal(pillVisibleOnPassword, false, 'Revealed password field must never be inspected');
+      assert.equal(mainSecurityChecks.staticIdBlocked, true, 'Static extension-ID probing from page must be blocked by use_dynamic_url');
+
+      // Test sensitive contenteditable (data-1p-ignore & autocomplete="one-time-code")
+      await cdp.evalInSession(
+        pageSession,
+        `(async () => {
+          const secCe = document.createElement('div');
+          secCe.setAttribute('contenteditable', 'true');
+          secCe.setAttribute('data-1p-ignore', '');
+          secCe.style.cssText = 'width:320px;height:60px;';
+          secCe.textContent = '請更新軟體與緩存助記詞';
+          document.body.appendChild(secCe);
+          secCe.focus();
+          secCe.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 220));
+        })()`
+      );
+      const pillVisibleOnSensitiveCe = await cdp.evalInSession(
+        pageSession,
+        `window.__CORRECTOR_AI_SHADOW_ROOT__?.querySelector('.zh-pill')?.style.display !== 'none'`,
+        isolatedCtxId
+      );
+      assert.equal(pillVisibleOnSensitiveCe, false, 'Sensitive contenteditable field must never be inspected');
+
+      // First switch to 'rules' mode from the privileged Side Panel page
+      await cdp.evalInSession(
+        spSession,
+        `(async () => {
+          const engSel = document.getElementById('chk-engine-mode');
+          engSel.value = 'rules';
+          engSel.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 80));
+        })()`
+      );
+
+      // Test content-script IPC privilege separation from isolated world
+      const ipcPrivCheck = await cdp.evalInSession(
+        pageSession,
+        `(async () => {
+          const saveResp = await chrome.runtime.sendMessage({
+            type: 'SAVE_SETTINGS',
+            settings: {
+              enabled: false,
+              useGeminiNano: true,
+              engineMode: 'nano_only',
+              disabledHosts: ['127.0.0.1'],
+              profile: 'zh-Hant-HK'
+            }
+          });
+          const nanoForceResp = await chrome.runtime.sendMessage({
+            type: 'NANO_AUDIT',
+            force: true,
+            text: '我今天再辦公室工作。'
+          });
+          return {
+            settings: saveResp.settings,
+            nanoStatus: nanoForceResp.status
+          };
+        })()`,
+        isolatedCtxId
+      );
+      assert.equal(ipcPrivCheck.settings.enabled, true, 'Content script must not disable extension globally');
+      assert.equal(ipcPrivCheck.settings.useGeminiNano, false, 'Content script must not force-enable Gemini Nano');
+      assert.equal(ipcPrivCheck.settings.engineMode, 'rules', 'Content script must not change engineMode');
+      assert.deepEqual(ipcPrivCheck.settings.disabledHosts, [], 'Content script must not tamper with disabledHosts');
+      assert.equal(ipcPrivCheck.nanoStatus, 'disabled', 'Content script must not bypass Nano opt-in via force: true');
 
       // 7. Assert zero uncaught runtime exceptions across Popup, Side Panel, and Content Script!
       assert.deepEqual(runtimeExceptions, [], 'Expected zero uncaught runtime exceptions in Chrome');

@@ -12,8 +12,7 @@ import {
   resolveUiLanguage,
   getHtmlLangTag,
   getDict,
-  fmt,
-  getStandardHint
+  fmt
 } from '../core/i18n.js';
 import { buildGeneralIssueUrl, openIssueUrl } from '../core/issue-report.js';
 
@@ -27,7 +26,6 @@ const elSiteStatusPill = document.getElementById('site-status-pill');
 const elSiteHost = document.getElementById('site-host');
 const btnToggleSite = document.getElementById('btn-toggle-site');
 const elProfile = document.getElementById('select-profile');
-const elStdHint = document.getElementById('std-hint-text');
 const elRegister = document.getElementById('select-register');
 const elNanoOnlyWarn = document.getElementById('nano-only-warn');
 const elNanoBadge = document.getElementById('nano-status-badge');
@@ -59,7 +57,7 @@ function currentDict() {
 }
 
 function populateUiLangSelector(dict) {
-  elUiLang.innerHTML = '';
+  elUiLang.replaceChildren();
   for (const opt of UI_LANGUAGE_OPTIONS) {
     const o = document.createElement('option');
     o.value = opt.id;
@@ -70,7 +68,7 @@ function populateUiLangSelector(dict) {
 }
 
 function populateProfiles(dict) {
-  elProfile.innerHTML = '';
+  elProfile.replaceChildren();
   for (const p of SUPPORTED_PROFILES) {
     const opt = document.createElement('option');
     opt.value = p.id;
@@ -83,7 +81,7 @@ function populateProfiles(dict) {
 }
 
 function renderCategories(dict) {
-  elCategoriesList.innerHTML = '';
+  elCategoriesList.replaceChildren();
   const disabled = new Set(currentSettings.disabledCategories || []);
   const activeCount = RULE_CATEGORIES.length - disabled.size;
   elCatsBadge.textContent = fmt(dict.catsActiveFmt, {
@@ -125,9 +123,6 @@ function applyLocalizationToStaticDOM(dict) {
   document.getElementById('i18n-restricted-hint').textContent = dict.restrictedSiteHint;
   document.getElementById('i18n-sec-locale').textContent = dict.sectionLocaleStd;
   document.getElementById('i18n-lbl-profile').textContent = dict.labelProfile;
-  document.getElementById('i18n-lbl-standard').textContent = dict.labelStandard;
-  document.getElementById('btn-std-ui').textContent = dict.stdUi;
-  document.getElementById('btn-std-official').textContent = dict.stdOfficial;
   document.getElementById('i18n-lbl-register').textContent = dict.labelRegister;
   document.getElementById('opt-reg-auto').textContent = dict.regAuto;
   document.getElementById('opt-reg-formal').textContent = dict.regFormal;
@@ -178,14 +173,6 @@ function renderSettingsUI() {
     btn.classList.toggle('active', isAct);
     btn.setAttribute('aria-pressed', String(isAct));
   });
-
-  document.querySelectorAll('[data-standard]').forEach((btn) => {
-    const isAct = btn.dataset.standard === currentSettings.standard;
-    btn.classList.toggle('active', isAct);
-    btn.setAttribute('aria-pressed', String(isAct));
-  });
-
-  elStdHint.textContent = getStandardHint(dict, currentSettings.profile, currentSettings.standard);
 
   document.querySelectorAll('[data-nano-mode]').forEach((btn) => {
     const isAct = btn.dataset.nanoMode === currentSettings.nanoTriggerMode;
@@ -347,13 +334,6 @@ async function init() {
     currentSettings = await saveSettings({ register: elRegister.value });
   });
 
-  document.querySelectorAll('[data-standard]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      currentSettings = await saveSettings({ standard: btn.dataset.standard });
-      renderSettingsUI();
-    });
-  });
-
   document.querySelectorAll('[data-engine-mode]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       currentSettings = await saveSettings({ engineMode: btn.dataset.engineMode });
@@ -420,7 +400,7 @@ async function init() {
     const url = buildGeneralIssueUrl({
       type: 'l10n',
       profile: currentSettings?.profile,
-      standard: currentSettings?.standard,
+      standard: 'official',
       register: currentSettings?.register,
       engineMode: resolveEngineMode(currentSettings),
       uiLanguage: currentSettings?.uiLanguage

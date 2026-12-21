@@ -24,10 +24,11 @@
       "HK_EDB_official": "衞",
       "HK_EDB_ui": "衛",
       "HK_EDB_accept_in_ui": ["衞", "衛"],
+      "advisory_in_official": true,
       "TW_MOE": "衛",
       "CN_TGH": "卫",
       "carveouts": [],
-      "rationale": "HK EDB textbook standard prescribes '衞' (U+885E, e.g., '衞生', '衛星'); TW MoE prescribes '衛' (U+885B); commercial HK UI accepts both '衛' and '衞'."
+      "rationale": "HK EDB textbook standard prescribes '衞' (U+885E, e.g., '衞生', '衛星'); TW MoE prescribes '衛' (U+885B); commercial HK copy widely uses '衛'."
     },
     {
       "concept": "desk / table (枱/檯)",
@@ -43,19 +44,21 @@
       "HK_EDB_official": "麪",
       "HK_EDB_ui": "麵",
       "HK_EDB_accept_in_ui": ["麪", "麵"],
+      "advisory_in_official": true,
       "TW_MOE": "麵",
       "CN_TGH": "面",
       "hant_context_words": ["麪包", "麵包", "麪條", "麵條", "麪粉", "麵粉", "拉麪", "拉麵", "雲吞麪", "雲吞麵", "公仔麪", "公仔麵", "意麪", "意麵"],
       "carveouts": [],
-      "rationale": "HK EDB prescribes '麪' (U+9EBA) while TW MoE prescribes '麵' (U+9EB5); commercial HK copy accepts '麵'."
+      "rationale": "HK EDB prescribes '麪' (U+9EBA) while TW MoE prescribes '麵' (U+9EB5); commercial HK copy widely uses '麵'."
     },
     {
       "concept": "group / crowd (羣/群)",
       "HK_EDB_official": "羣",
       "HK_EDB_ui": "群",
+      "advisory_in_official": true,
       "TW_MOE": "群",
       "CN_TGH": "群",
-      "rationale": "HK EDB textbook orthography prescribes top-bottom '羣' (U+7FA3, '羣組', '人羣'), whereas commercial UI style guides (--standard ui) and TW MoE require left-right '群' (U+7FA4, '群組')."
+      "rationale": "HK EDB textbook orthography prescribes top-bottom '羣' (U+7FA3, '羣組', '人羣'), whereas commercial HK copy and TW MoE use left-right '群' (U+7FA4, '群組')."
     }
   ],
   "standard_sensitive_hk_tw_forms": [
@@ -335,7 +338,25 @@
     {"wrong": "頁簽", "right": "頁籤", "pair": "籤/簽", "rationale": "'Tab' requires '頁籤'."},
     {"wrong": "抽簽", "right": "抽籤", "pair": "籤/簽", "rationale": "'Draw lots' requires '抽籤'."},
     {"wrong": "籤名", "right": "簽名", "pair": "籤/簽", "rationale": "'Signature' uses '簽名' (verb 'sign'), over-converted here to noun '籤'."},
-    {"wrong": "籤證", "right": "簽證", "pair": "籤/簽", "rationale": "'Visa' uses '簽證', never '籤證'."}
+    {"wrong": "籤證", "right": "簽證", "pair": "籤/簽", "rationale": "'Visa' uses '簽證', never '籤證'."},
+    {"wrong": "游戲", "right": "遊戲", "pair": "游/遊", "rationale": "'Game' uses '遊' ('遊戲'), whereas '游' is for swimming/flowing ('游泳', '上游')."},
+    {"wrong": "旅游", "right": "旅遊", "pair": "游/遊", "rationale": "'Travel/tourism' requires '旅遊', not '游'."},
+    {"wrong": "采用", "right": "採用", "pair": "采/採", "rationale": "'Adopt/use' requires hand-radical '採用'; '采' means color/luster ('光采')."},
+    {"wrong": "采集", "right": "採集", "pair": "采/採", "rationale": "'Collect/gather' requires '採集'."},
+    {"wrong": "采購", "right": "採購", "pair": "采/採", "rationale": "'Procure/purchase' requires '採購'."},
+    {"wrong": "剩余", "right": "剩餘", "pair": "余/餘", "rationale": "'Remaining/surplus' requires '剩餘'; '余' in Traditional Chinese is the surname or archaic 'I'."},
+    {"wrong": "其余", "right": "其餘", "pair": "余/餘", "rationale": "'The rest' requires '其餘'."},
+    {"wrong": "多余", "right": "多餘", "pair": "余/餘", "rationale": "'Superfluous/extra' requires '多餘'."},
+    {"wrong": "奮斗", "right": "奮鬥", "pair": "斗/鬥", "rationale": "'Struggle/strive' requires '奮鬥'; '斗' is a measuring vessel ('北斗', '漏斗')."},
+    {"wrong": "戰斗", "right": "戰鬥", "pair": "斗/鬥", "rationale": "'Battle/combat' requires '戰鬥'."},
+    {"wrong": "折疊", "right": "摺疊", "pair": "折/摺", "rationale": "'Foldable/collapse' in Traditional Chinese uses '摺疊'."},
+    {"wrong": "放松", "right": "放鬆", "pair": "松/鬆", "rationale": "'Relax' requires '放鬆'; '松' in Traditional Chinese means pine tree."},
+    {"wrong": "寬松", "right": "寬鬆", "pair": "松/鬆", "rationale": "'Loose/relaxed' requires '寬鬆'."},
+    {"wrong": "松開", "right": "鬆開", "pair": "松/鬆", "rationale": "'Release/loosen' requires '鬆開'."},
+    {"wrong": "心髒", "right": "心臟", "pair": "臟/髒", "rationale": "Anatomical 'heart/organ' requires '心臟', not '髒' (dirty)."},
+    {"wrong": "骯臟", "right": "骯髒", "pair": "臟/髒", "rationale": "'Dirty/filthy' requires '骯髒', not '臟' (organ)."},
+    {"wrong": "時鍾", "right": "時鐘", "pair": "鐘/鍾", "rationale": "'Clock/bell' requires '時鐘'; '鍾' is the surname or 'affection' ('鍾愛')."},
+    {"wrong": "鐘愛", "right": "鍾愛", "pair": "鐘/鍾", "rationale": "'Cherish/adore' requires '鍾愛', over-converted here to '鐘'."}
   ],
   "collocation_and_typo_rules": [
     {"wrong": "逼不及待", "hant": "迫不及待", "hans": "迫不及待", "rationale": "Fixed idiom is '迫不及待' ('迫' = urgent/pressing), not '逼'."},

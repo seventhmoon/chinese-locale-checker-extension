@@ -9,7 +9,7 @@
 ## What Data We Handle
 
 - **Text Proofreading (Transient On-Device Processing Only)**: When you type in an editable web text field, select text via the context menu, or paste text into the Side Panel Workbench, that text is evaluated transiently in local memory on your device solely to highlight spelling, orthography, regional vocabulary, and grammar issues. Your text **never leaves your device**.
-- **User Preferences (Local Device Storage Only)**: Your extension settings—selected Chinese/Cantonese regional profile, normative standard (UI vs. Official), written register, Gemini Nano toggle, paused website hostnames, and personal ignored words—are stored exclusively on your own computer in `chrome.storage.local`. Corrector Ai does **not** use `chrome.storage.sync`, so your preferences and ignored words are never uploaded or synced to external servers.
+- **User Preferences (Local Device Storage Only)**: Your extension settings—selected Chinese/Cantonese regional profile, written register, checking engine mode, paused website hostnames, and personal ignored words—are stored exclusively on your own computer in `chrome.storage.local`. Corrector Ai does **not** use `chrome.storage.sync`, so your preferences and ignored words are never uploaded or synced to external servers.
 
 ## How On-Device AI Works
 

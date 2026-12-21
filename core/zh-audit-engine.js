@@ -125,9 +125,9 @@ export const HK_EDB_SHARED_WITH_HANS = new Set([
 ]);
 
 export const PLACEHOLDER_PATTERNS = [
-  /<xliff:g\b[^>]*>[\s\S]*?<\/xliff:g>/g,
-  /<ph\b[^>]*>[\s\S]*?<\/ph>/g,
-  /<\/?[A-Za-z!][^>\n]*>/g,
+  /<xliff:g\b[^<>]*>[\s\S]*?<\/xliff:g>/g,
+  /<ph\b[^<>]*>[\s\S]*?<\/ph>/g,
+  /<\/?[A-Za-z!][^<>\n]*>/g,
   /%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?[sdifFeEgGxXoOcpaA%]/g,
   /\{\{[^{}\n]+\}\}/g,
   /\{[A-Za-z0-9_., :#/-]+\}/g,
@@ -135,14 +135,15 @@ export const PLACEHOLDER_PATTERNS = [
   /\\[nrt"'\\]/g
 ];
 
+const KANA_HANGUL_QUICK_RE = /[\u3040-\u30ff\uac00-\ud7af]/;
 // Hiragana letters (excluding lone possessive 'の' U+306E), Katakana letters (excluding middle dot '・' U+30FB), and Hangul syllables
 const KANA_OR_HANGUL_CORE = '\\u3041-\\u306d\\u306f-\\u3096\\u30a1-\\u30fa\\u30fc-\\u30ff\\uac00-\\ud7af';
 const KANA_ALL_LETTERS = '\\u3041-\\u3096\\u30a1-\\u30fa\\u30fc-\\u30ff';
 
 const KANA_HANGUL_SPAN_PATTERNS = [
-  new RegExp(`\\[[^\\]]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^\\]]*\\]`, 'g'),
-  new RegExp(`「[^」]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^」]*」`, 'g'),
-  new RegExp(`『[^』]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^』]*』`, 'g'),
+  new RegExp(`\\[[^\\[\\]]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^\\[\\]]*\\]`, 'g'),
+  new RegExp(`「[^「」]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^「」]*」`, 'g'),
+  new RegExp(`『[^『』]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^『』]*』`, 'g'),
   // Mask unquoted Kana/Hangul runs (plus 'の' only when adjacent to Kana) without swallowing surrounding Chinese clauses
   new RegExp(`(?:[${KANA_OR_HANGUL_CORE}]|の(?=[${KANA_ALL_LETTERS}])|(?<=[${KANA_ALL_LETTERS}])の)+`, 'g')
 ];
@@ -153,8 +154,8 @@ export function hasCJK(text) {
   return typeof text === 'string' && CJK_CHAR_RE.test(text);
 }
 
-export function normalizeStandard(raw = 'ui', isCatalog = false) {
-  const val = String(raw || 'auto').trim().toLowerCase();
+export function normalizeStandard(raw = 'official', isCatalog = false) {
+  const val = String(raw || 'official').trim().toLowerCase();
   if (val === 'ui' || val === 'commercial' || val === 'platform') return 'ui';
   if (val === 'official' || val === 'educational' || val === 'academic' || val === 'edb' || val === 'moe') {
     return 'official';
@@ -163,7 +164,7 @@ export function normalizeStandard(raw = 'ui', isCatalog = false) {
   throw new Error(`Unsupported standard value: ${raw}`);
 }
 
-export function resolveStyleMode(raw = 'auto', std = 'ui') {
+export function resolveStyleMode(raw = 'auto', std = 'official') {
   const val = String(raw || 'auto').trim().toLowerCase();
   if (val === 'auto') return std === 'ui' ? 'ui' : 'clreq';
   if (val === 'ui' || val === 'commercial' || val === 'platform-ui') return 'ui';
@@ -171,7 +172,7 @@ export function resolveStyleMode(raw = 'auto', std = 'ui') {
   throw new Error(`Unsupported styleMode value: ${raw}`);
 }
 
-export function resolveCantoneseMode(raw = 'auto', std = 'ui') {
+export function resolveCantoneseMode(raw = 'auto', std = 'official') {
   const val = String(raw || 'auto').trim().toLowerCase();
   if (val === 'auto') return std === 'ui' ? 'ui-yue' : 'lshk';
   if (val === 'ui-yue' || val === 'commercial-yue' || val === 'conventional') return 'ui-yue';
@@ -180,15 +181,16 @@ export function resolveCantoneseMode(raw = 'auto', std = 'ui') {
 }
 
 export function resolveProfile(raw, shards) {
-  const profiles = shards.profiles_and_code.profiles;
-  const aliases = shards.profiles_and_code.aliases;
+  const profiles = shards?.profiles_and_code?.profiles || {};
+  const aliases = shards?.profiles_and_code?.aliases || {};
 
-  if (raw && String(raw).toLowerCase() !== 'auto') {
-    if (profiles[raw]) return raw;
-    const key = String(raw).trim().toLowerCase().replace(/_/g, '-');
-    if (aliases[key]) return aliases[key];
-    const keyUs = String(raw).trim().toLowerCase();
-    if (aliases[keyUs]) return aliases[keyUs];
+  if (raw != null && String(raw).toLowerCase() !== 'auto') {
+    const rawStr = String(raw);
+    if (Object.hasOwn(profiles, rawStr)) return rawStr;
+    const key = rawStr.trim().toLowerCase().replace(/_/g, '-');
+    if (Object.hasOwn(aliases, key)) return aliases[key];
+    const keyUs = rawStr.trim().toLowerCase();
+    if (Object.hasOwn(aliases, keyUs)) return aliases[keyUs];
     for (const canonical of Object.keys(profiles)) {
       if (canonical.toLowerCase() === key) return canonical;
     }
@@ -201,8 +203,42 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const COMPILED_REGEX_CACHE = new Map();
+function getCompiledGlobalRegex(patternStr, extraFlags = 'u') {
+  const flags = extraFlags.includes('g') ? extraFlags : `g${extraFlags}`;
+  const cacheKey = `${flags}:${patternStr}`;
+  let re = COMPILED_REGEX_CACHE.get(cacheKey);
+  if (!re) {
+    re = new RegExp(patternStr, flags);
+    if (COMPILED_REGEX_CACHE.size < 512) {
+      COMPILED_REGEX_CACHE.set(cacheKey, re);
+    }
+  }
+  re.lastIndex = 0;
+  return re;
+}
+
+const SHARD_CARVEOUT_CACHE = new WeakMap();
+function getSortedGlobalCarveouts(shards) {
+  if (!shards || typeof shards !== 'object') return [];
+  let cached = SHARD_CARVEOUT_CACHE.get(shards);
+  if (!cached) {
+    const raw = [];
+    for (const item of shards.official?.preserved_carveouts || []) {
+      if (item.span_hant) raw.push(item.span_hant);
+      if (item.span_hans) raw.push(item.span_hans);
+    }
+    for (const c of shards.orthography?.japanese_kanji_bleed?.carveouts || []) {
+      if (c) raw.push(c);
+    }
+    cached = [...new Set(raw)].sort((a, b) => b.length - a.length);
+    SHARD_CARVEOUT_CACHE.set(shards, cached);
+  }
+  return cached;
+}
+
 function maskSpans(text, patterns) {
-  const chars = Array.from({ length: text.length }, (_, i) => text[i]);
+  let chars = null;
   for (const pat of patterns) {
     const re = new RegExp(pat.source, pat.flags.includes('g') ? pat.flags : pat.flags + 'g');
     let m;
@@ -211,18 +247,34 @@ function maskSpans(text, patterns) {
         re.lastIndex += 1;
         continue;
       }
+      if (!chars) {
+        chars = Array.from({ length: text.length }, (_, i) => text[i]);
+      }
       for (let i = m.index; i < m.index + m[0].length; i++) {
         if (chars[i] !== '\n') chars[i] = '\x00';
       }
     }
   }
-  return chars.join('');
+  return chars ? chars.join('') : text;
 }
 
-function maskLiterals(text, literals) {
+function maskLiterals(text, literals, alreadySorted = false) {
   if (!literals || literals.length === 0) return text;
+  // Fast path: avoid allocating/sorting when none of the literals appear in text
+  let anyHit = false;
+  for (let i = 0; i < literals.length; i++) {
+    const lit = literals[i];
+    if (lit && text.indexOf(lit) !== -1) {
+      anyHit = true;
+      break;
+    }
+  }
+  if (!anyHit) return text;
+
   const chars = Array.from({ length: text.length }, (_, i) => text[i]);
-  const sorted = [...new Set(literals)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const sorted = alreadySorted
+    ? literals
+    : [...new Set(literals)].filter(Boolean).sort((a, b) => b.length - a.length);
   for (const lit of sorted) {
     let start = 0;
     while (true) {
@@ -235,6 +287,32 @@ function maskLiterals(text, literals) {
     }
   }
   return chars.join('');
+}
+
+function buildLineStarts(text) {
+  const starts = [0];
+  let idx = text.indexOf('\n');
+  while (idx !== -1) {
+    starts.push(idx + 1);
+    idx = text.indexOf('\n', idx + 1);
+  }
+  return starts;
+}
+
+function offsetToLineColWithIndex(text, offset, lineStarts, baseLine = 1, baseCol = 1) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  const lineStart = lineStarts[lo];
+  const colPoints = Array.from(text.slice(lineStart, offset)).length;
+  return {
+    line: baseLine + lo,
+    column: (lo === 0 ? baseCol : 1) + colPoints
+  };
 }
 
 export function offsetToLineCol(text, offset, baseLine = 1, baseCol = 1) {
@@ -286,7 +364,7 @@ export function auditText(text, options = {}, shards) {
     !options.register || options.register === 'auto'
       ? profile.default_register
       : options.register;
-  const standard = normalizeStandard(options.standard || 'ui', Boolean(options.isCatalog));
+  const standard = normalizeStandard(options.standard || 'official', Boolean(options.isCatalog));
   const styleMode = resolveStyleMode(options.styleMode || 'auto', standard);
   const cantoneseMode = resolveCantoneseMode(options.cantoneseMode || 'auto', standard);
   const includeCodeFences = Boolean(options.includeCodeFences);
@@ -302,17 +380,15 @@ export function auditText(text, options = {}, shards) {
     work = maskSpans(work, [/```[\s\S]*?```/g, /`[^`\n]+`/g]);
   }
   work = maskSpans(work, PLACEHOLDER_PATTERNS);
-  work = maskSpans(work, KANA_HANGUL_SPAN_PATTERNS);
-
-  // Carve-outs preserved across orthography/lexicon checks
-  const carveoutLiterals = [];
-  for (const item of shards.official.preserved_carveouts) {
-    carveoutLiterals.push(item.span_hant, item.span_hans);
+  if (KANA_HANGUL_QUICK_RE.test(work)) {
+    work = maskSpans(work, KANA_HANGUL_SPAN_PATTERNS);
   }
-  carveoutLiterals.push(...shards.orthography.japanese_kanji_bleed.carveouts);
-  const workCarved = maskLiterals(work, carveoutLiterals);
+
+  // Carve-outs preserved across orthography/lexicon checks (pre-sorted & cached per shards)
+  const workCarved = maskLiterals(work, getSortedGlobalCarveouts(shards), true);
   const workNoTitles = maskSpans(workCarved, [/《[^》]+》/g]);
 
+  const lineStarts = buildLineStarts(text);
   const claimed = new Uint8Array(text.length);
   const findings = [];
 
@@ -327,9 +403,9 @@ export function auditText(text, options = {}, shards) {
     for (let i = start; i < end; i++) {
       claimed[i] = 1;
     }
-    const { line, column } = offsetToLineCol(text, start);
+    const { line, column } = offsetToLineColWithIndex(text, start, lineStarts);
     findings.push({
-      id: `${ruleId}:${start}:${end}`,
+      id: `${ruleId}:${start}:${end}:${found}`,
       start,
       end,
       line,
@@ -370,8 +446,7 @@ export function auditText(text, options = {}, shards) {
   }
 
   function scanRegex(buf, patternStr, buildSuggestion, ruleId, confidence, severity, category, rationale, extraFlags = 'u') {
-    const flags = extraFlags.includes('g') ? extraFlags : `g${extraFlags}`;
-    const re = new RegExp(patternStr, flags);
+    const re = getCompiledGlobalRegex(patternStr, extraFlags);
     let m;
     while ((m = re.exec(buf)) !== null) {
       if (m[0].length === 0) {
@@ -480,7 +555,7 @@ export function auditText(text, options = {}, shards) {
         (m) => {
           let sug = tmpl;
           for (let gi = 1; gi < m.length; gi++) {
-            sug = sug.replaceAll(`{${gi}}`, m[gi] || '');
+            sug = sug.replaceAll(`{${gi}}`, () => m[gi] || '');
           }
           return sug;
         },
@@ -536,19 +611,21 @@ export function auditText(text, options = {}, shards) {
   }
 
   // Loanword plural -s adjacent to CJK characters
-  for (const lw of shards.orthography.loanword_plural_strip) {
-    const esc = escapeRegExp(lw);
-    const pat = `(?:(?<=[\\p{Script=Han}\\s])${esc}s(?=[\\p{Script=Han}\\s，。！？、；：])|(?<=\\p{Script=Han})${esc}s\\b|\\b${esc}s(?=\\p{Script=Han}))`;
-    scanRegex(
-      workCarved,
-      pat,
-      lw,
-      'LOANWORD_PLURAL_S',
-      'CERTAIN',
-      'MEDIUM',
-      'loanword_style',
-      `Strip English plural '-s' on loanword '${lw}' in Chinese sentences.`
-    );
+  if (/[A-Za-z]s/.test(workCarved)) {
+    for (const lw of shards.orthography.loanword_plural_strip) {
+      const esc = escapeRegExp(lw);
+      const pat = `(?:(?<=[\\p{Script=Han}\\s])${esc}s(?=[\\p{Script=Han}\\s，。！？、；：])|(?<=\\p{Script=Han})${esc}s\\b|\\b${esc}s(?=\\p{Script=Han}))`;
+      scanRegex(
+        workCarved,
+        pat,
+        lw,
+        'LOANWORD_PLURAL_S',
+        'CERTAIN',
+        'MEDIUM',
+        'loanword_style',
+        `Strip English plural '-s' on loanword '${lw}' in Chinese sentences.`
+      );
+    }
   }
 
   // 4. Standard-sensitive HK/TW/CN word forms & glyph variants
@@ -587,7 +664,7 @@ export function auditText(text, options = {}, shards) {
       scanRegex(
         ruleBuf,
         rule.always_flag_regex,
-        (m) => rule.replacement_template.replaceAll('{1}', m[1] || ''),
+        (m) => rule.replacement_template.replaceAll('{1}', () => m[1] || ''),
         rule.id,
         'CERTAIN',
         'HIGH',
@@ -613,7 +690,7 @@ export function auditText(text, options = {}, shards) {
         scanRegex(
           ruleBuf,
           rule.flag_in_official_regex,
-          (m) => rule.official_replacement_template.replaceAll('{1}', m[1] || ''),
+          (m) => rule.official_replacement_template.replaceAll('{1}', () => m[1] || ''),
           rule.id,
           'CERTAIN',
           'HIGH',
@@ -680,13 +757,18 @@ export function auditText(text, options = {}, shards) {
           );
         }
         if (twChar !== expected && !(standard === 'ui' && acceptedUi.has(twChar))) {
+          const isTextbookAdvisory = Boolean(
+            standard === 'official' &&
+              (gv.advisory_in_official ||
+                (gv.HK_EDB_official && gv.HK_EDB_ui && gv.HK_EDB_official !== gv.HK_EDB_ui))
+          );
           scanLiteral(
             gvBuf,
             twChar,
             expected,
             'GLYPH_VARIANT_HK_EDB',
-            'CERTAIN',
-            'HIGH',
+            isTextbookAdvisory ? 'CONTEXT_DEPENDENT' : 'CERTAIN',
+            isTextbookAdvisory ? 'LOW' : 'HIGH',
             'glyph_standard',
             gv.rationale
           );
@@ -840,7 +922,7 @@ export function auditText(text, options = {}, shards) {
         (m) => {
           let sug = calque.suggestion_template;
           for (let gi = 1; gi < m.length; gi++) {
-            sug = sug.replaceAll(`{${gi}}`, m[gi] || '');
+            sug = sug.replaceAll(`{${gi}}`, () => m[gi] || '');
           }
           return sug;
         },
@@ -871,7 +953,7 @@ export function auditText(text, options = {}, shards) {
           scanRegex(
             ruleBuf,
             rule.wrong_regex,
-            (m) => rule.right_template.replaceAll('{1}', m[1] || ''),
+            (m) => rule.right_template.replaceAll('{1}', () => m[1] || ''),
             'CANTONESE_LSHK_ORTHOGRAPHY',
             'CERTAIN',
             'HIGH',
@@ -995,6 +1077,28 @@ export function auditText(text, options = {}, shards) {
     }
   }
 
+  // Mixed halfwidth/fullwidth or mismatched CJK bracket pairs
+  if (CJK_CHAR_RE.test(workCarved)) {
+    const mixedBracketPairs = [
+      { pattern: '\\([^()（）\\n]{1,40}）', open: '（', close: '）' },
+      { pattern: '（[^()（）\\n]{1,40}\\)', open: '（', close: '）' },
+      { pattern: '「[^「」【】\\n]{1,40}】', open: '「', close: '」' },
+      { pattern: '【[^「」【】\\n]{1,40}」', open: '【', close: '】' }
+    ];
+    for (const pair of mixedBracketPairs) {
+      scanRegex(
+        workCarved,
+        pair.pattern,
+        (m) => `${pair.open}${m[0].slice(1, -1)}${pair.close}`,
+        'MIXED_CJK_BRACKETS',
+        'CONTEXT_DEPENDENT',
+        'LOW',
+        'punctuation',
+        `Mismatched bracket pair; use matching '${pair.open}…${pair.close}'.`
+      );
+    }
+  }
+
   const halfwidthMap = { ',': '，', ';': '；', ':': '：', '?': '？', '!': '！' };
   scanRegex(
     workCarved,
@@ -1054,12 +1158,18 @@ export function convertScriptOnly(text, targetScript, glyphStd) {
 /**
  * Localize Chinese copy across regional BCP-47 profiles while preserving carve-outs.
  */
-export function localizeText(sourceText, targetProfiles, standardArg = 'ui', shards) {
-  const isUiArg = ['ui', 'commercial', 'platform', 'auto'].includes(String(standardArg).toLowerCase());
-  const standard = isUiArg ? 'ui' : normalizeStandard(standardArg, false);
+export function localizeText(sourceText, targetProfiles, standardArg = 'official', shards) {
+  const isUiArg = ['ui', 'commercial', 'platform'].includes(String(standardArg).toLowerCase());
+  const standard = isUiArg ? 'ui' : normalizeStandard(standardArg || 'official', false);
+
+  const safeSource = String(sourceText ?? '');
+  let tokenPrefix = '\uE000ZH';
+  while (safeSource.includes(tokenPrefix)) {
+    tokenPrefix += '_';
+  }
 
   const protectedSpans = [];
-  let working = sourceText;
+  let working = safeSource;
 
   function restoreDisplaySpan(str) {
     let out = str;
@@ -1071,10 +1181,11 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
 
   function protectSpan(spanStr, spanType, hantForm, hansForm) {
     if (!working.includes(spanStr)) return;
-    const token = `__ZH_CARVEOUT_${protectedSpans.length}__`;
+    const token = `${tokenPrefix}_C${protectedSpans.length}\uE001`;
     const display = restoreDisplaySpan(spanStr);
-    const wrapsExactCarveout = /^《__ZH_CARVEOUT_\d+__》$/.test(spanStr);
-    working = working.replaceAll(spanStr, token);
+    const exactTitleWrapRe = new RegExp(`^《${escapeRegExp(tokenPrefix)}_C\\d+\\uE001》$`);
+    const wrapsExactCarveout = exactTitleWrapRe.test(spanStr);
+    working = working.replaceAll(spanStr, () => token);
     protectedSpans.push({
       token,
       original: spanStr,
@@ -1223,7 +1334,7 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
 
   phraseRules.sort((a, b) => b[0].length - a[0].length);
 
-  const outputs = {};
+  const outputs = Object.create(null);
   for (const rawProf of targetProfiles) {
     const profId = resolveProfile(rawProf, shards);
     const prof = shards.profiles_and_code.profiles[profId];
@@ -1234,26 +1345,26 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
     let stage = working;
     const phraseTokens = [];
     for (const [srcPhrase, targetMap] of phraseRules) {
-      let targetVal = targetMap[profId];
+      let targetVal = Object.hasOwn(targetMap, profId) ? targetMap[profId] : undefined;
       if (!targetVal) {
         for (const fb of fbChain) {
-          if (targetMap[fb]) {
+          if (Object.hasOwn(targetMap, fb) && targetMap[fb]) {
             targetVal = targetMap[fb];
             break;
           }
         }
       }
       if (stage.includes(srcPhrase) && targetVal) {
-        const ptok = `__ZH_PHRASE_${phraseTokens.length}__`;
-        stage = stage.replaceAll(srcPhrase, ptok);
+        const ptok = `${tokenPrefix}_P${phraseTokens.length}\uE001`;
+        stage = stage.replaceAll(srcPhrase, () => ptok);
         phraseTokens.push([ptok, targetVal]);
       }
     }
 
     for (const [srcPhrase, scriptMap] of disambigCommon) {
       if (stage.includes(srcPhrase)) {
-        const ptok = `__ZH_PHRASE_${phraseTokens.length}__`;
-        stage = stage.replaceAll(srcPhrase, ptok);
+        const ptok = `${tokenPrefix}_P${phraseTokens.length}\uE001`;
+        stage = stage.replaceAll(srcPhrase, () => ptok);
         phraseTokens.push([ptok, scriptMap[script]]);
       }
     }
@@ -1261,14 +1372,13 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
     stage = convertScriptOnly(stage, script, glyphStd);
 
     for (const [ptok, replacement] of phraseTokens) {
-      stage = stage.replaceAll(ptok, replacement);
+      stage = stage.replaceAll(ptok, () => replacement);
     }
 
     if (profId === 'zh-Hant-HK' || profId === 'zh-Hant-MO' || profId === 'yue-Hant-HK') {
       if (standard === 'official') {
         stage = stage
           .replaceAll('帳戶', '賬戶')
-          .replaceAll('群組', '羣組')
           .replaceAll('身份驗證', '身分驗證');
       } else {
         stage = stage.replaceAll('羣組', '群組');
@@ -1302,19 +1412,19 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
           val = '喬治亞州';
         }
       }
-      stage = stage.replaceAll(item.token, val);
+      stage = stage.replaceAll(item.token, () => val);
     }
 
     outputs[profId] = stage;
   }
 
   return {
-    source: sourceText,
+    source: safeSource,
     standard,
     preserved_carveouts: protectedSpans
       .filter((p) => !p.hideFromSummary)
       .map((p) => ({ span: p.display, type: p.type })),
-    localizations: outputs
+    localizations: { ...outputs }
   };
 }
 
@@ -1470,3 +1580,66 @@ export function applyAllFixes(text, findings, { certainOnly = true } = {}) {
 
   return { text: updated, appliedCount };
 }
+
+/**
+ * Shift remaining findings' offsets, line/column numbers, and IDs after a single edit
+ * at [start, end) -> replacement, dropping only findings overlapping the edited span.
+ */
+export function adjustFindingsAfterEdit(findings, start, end, replacement, newText) {
+  if (!Array.isArray(findings) || findings.length === 0) return [];
+  const delta = String(replacement || '').length - (end - start);
+  const lineStarts = buildLineStarts(newText);
+  const next = [];
+
+  for (const f of findings) {
+    if (typeof f?.start !== 'number' || typeof f?.end !== 'number') continue;
+    if (f.end > start && f.start < end) continue;
+
+    const newStart = f.start >= end ? f.start + delta : f.start;
+    const newEnd = f.start >= end ? f.end + delta : f.end;
+    if (newStart < 0 || newEnd > newText.length || newStart >= newEnd) continue;
+    if (newText.slice(newStart, newEnd) !== f.found) continue;
+
+    const { line, column } = offsetToLineColWithIndex(newText, newStart, lineStarts);
+    const idPrefix = typeof f.id === 'string' && f.id.includes(':') ? f.id.split(':')[0] : f.rule_id;
+    next.push({
+      ...f,
+      id: `${idPrefix}:${newStart}:${newEnd}:${f.found}`,
+      start: newStart,
+      end: newEnd,
+      line,
+      column
+    });
+  }
+  return next;
+}
+
+/**
+ * Apply a user-selected subset of findings (certain, advisory, or Gemini Nano) right-to-left.
+ */
+export function applySelectedFixes(text, selectedFindings) {
+  if (!Array.isArray(selectedFindings) || selectedFindings.length === 0) {
+    return { text, appliedCount: 0, appliedEdits: [] };
+  }
+  const eligible = selectedFindings
+    .filter((f) => f && typeof f.start === 'number' && typeof f.end === 'number' && f.suggestion && f.found !== f.suggestion)
+    .sort((a, b) => b.start - a.start);
+
+  let updated = text;
+  let lastStart = Infinity;
+  let appliedCount = 0;
+  const appliedEdits = [];
+
+  for (const f of eligible) {
+    if (f.end > lastStart) continue;
+    if (updated.slice(f.start, f.end) !== f.found) continue;
+    const replacement = getPrimarySuggestion(f.suggestion);
+    updated = updated.slice(0, f.start) + replacement + updated.slice(f.end);
+    lastStart = f.start;
+    appliedCount += 1;
+    appliedEdits.push({ start: f.start, end: f.end, replacement });
+  }
+
+  return { text: updated, appliedCount, appliedEdits };
+}
+

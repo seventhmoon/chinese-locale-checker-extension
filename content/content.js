@@ -33,7 +33,6 @@
     enabled: true,
     uiLanguage: 'auto',
     profile: 'zh-Hant-HK',
-    standard: 'ui',
     register: 'auto',
     engineMode: 'nano_only',
     useGeminiNano: true,
@@ -75,9 +74,21 @@
   let nanoRunning = false;
   let nanoRequestSeq = 0;
   let currentText = '';
+  let currentCeModel = null;
   let ruleFindings = [];
   let nanoFindings = [];
   let dismissedIds = new Set();
+  let selectedFindingIds = new Set();
+  const MAX_DISMISSED_IDS = 500;
+
+  function rememberDismissedId(id) {
+    if (!id) return;
+    if (dismissedIds.size >= MAX_DISMISSED_IDS) {
+      const oldest = dismissedIds.values().next().value;
+      if (oldest !== undefined) dismissedIds.delete(oldest);
+    }
+    dismissedIds.add(id);
+  }
 
   let popoverMode = null; // null | 'card' | 'panel'
   let activeFindingId = null;
@@ -130,22 +141,61 @@
   }
 
   function isHostDisabled() {
-    const host = location.hostname || '';
+    const host = (location.hostname || '').trim().toLowerCase();
     return Array.isArray(settings.disabledHosts) && settings.disabledHosts.includes(host);
+  }
+
+  const SENSITIVE_AUTOCOMPLETE_RE =
+    /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name|cc-type|transaction-amount|webauthn)\b/i;
+  const MAX_INLINE_TEXT_LENGTH = 30000;
+  const MAX_INLINE_UNDERLINES = 250;
+
+  function isSensitiveField(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const ac = el.getAttribute?.('autocomplete') || '';
+    if (ac && SENSITIVE_AUTOCOMPLETE_RE.test(ac)) return true;
+    if (
+      el.hasAttribute?.('data-1p-ignore') ||
+      el.hasAttribute?.('data-lpignore') ||
+      el.hasAttribute?.('data-bwignore')
+    ) {
+      return true;
+    }
+    try {
+      const sec = getComputedStyle(el).webkitTextSecurity;
+      if (sec && sec !== 'none') return true;
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  function isIgnoredOrInsideOverlay(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return true;
+    if (shadowHost && (el === shadowHost || shadowHost.contains(el))) return true;
+    if (el.closest?.('#corrector-ai-shadow-host')) return true;
+    if (el.getAttribute?.('data-corrector-ai-ignore') === 'true') return true;
+    if (el.getAttribute?.('aria-disabled') === 'true' || el.getAttribute?.('aria-readonly') === 'true') {
+      return true;
+    }
+    return false;
   }
 
   function isEditableElement(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-    if (el.closest?.('#corrector-ai-shadow-host')) return false;
-    if (el.getAttribute?.('data-corrector-ai-ignore') === 'true') return false;
+    if (isIgnoredOrInsideOverlay(el)) return false;
+    if (isSensitiveField(el)) return false;
 
     const tag = el.tagName;
     if (tag === 'TEXTAREA') {
       return !el.disabled && !el.readOnly;
     }
     if (tag === 'INPUT') {
-      const type = (el.getAttribute('type') || 'text').toLowerCase();
-      return SUPPORTED_INPUT_TYPES.has(type) && !el.disabled && !el.readOnly;
+      const propType = typeof el.type === 'string' ? el.type.trim().toLowerCase() : '';
+      const attrType = (el.getAttribute('type') || 'text').trim().toLowerCase();
+      if (propType === 'password' || attrType === 'password') return false;
+      const effectiveType = propType || attrType;
+      return SUPPORTED_INPUT_TYPES.has(effectiveType) && !el.disabled && !el.readOnly;
     }
     if (el.isContentEditable) {
       return true;
@@ -161,6 +211,9 @@
     let cur = el;
     let root = null;
     while (cur && cur.nodeType === Node.ELEMENT_NODE) {
+      if (isIgnoredOrInsideOverlay(cur) || isSensitiveField(cur)) {
+        return null;
+      }
       if (cur.isContentEditable) {
         root = cur;
         if (
@@ -170,7 +223,7 @@
           cur.getAttribute('role') === 'textbox'
         ) {
           if (!cur.parentElement?.isContentEditable) {
-            return cur;
+            return isEditableElement(cur) ? cur : null;
           }
         }
       } else if (root) {
@@ -178,7 +231,7 @@
       }
       cur = cur.parentElement;
     }
-    return root;
+    return root && isEditableElement(root) ? root : null;
   }
 
   function isFieldLargeEnough(el) {
@@ -218,6 +271,17 @@
         return NodeFilter.FILTER_SKIP;
       }
     });
+
+    const blockCache = new Map();
+    const isBlockElement = (el) => {
+      let cached = blockCache.get(el);
+      if (cached === undefined) {
+        const display = getComputedStyle(el).display;
+        cached = display === 'block' || display === 'list-item' || display === 'flex' || display === 'grid';
+        blockCache.set(el, cached);
+      }
+      return cached;
+    };
 
     let lastBlock = null;
     const displayCache = new Map();
@@ -299,9 +363,11 @@
   function getFieldText(el) {
     if (!el) return '';
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      currentCeModel = null;
       return el.value || '';
     }
-    return extractContentEditableModel(el).text;
+    currentCeModel = extractContentEditableModel(el);
+    return currentCeModel.text;
   }
 
   function makeDismissKey(f) {
@@ -328,7 +394,6 @@
       return i18nMod.getDict(settings.uiLanguage || 'auto');
     }
     return {
-      stdUi: 'UI / Commercial',
       stdOfficial: 'Official / EDB / MoE',
       badgeCertain: 'Certain',
       badgeAdvisory: 'Advisory',
@@ -367,7 +432,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Shadow DOM Overlay UI
+  // Shadow DOM Overlay UI (Closed Mode — Inaccessible to Host Page Scripts)
   // ---------------------------------------------------------------------------
 
   function ensureShadowUI() {
@@ -377,7 +442,18 @@
     shadowHost.id = 'corrector-ai-shadow-host';
     shadowHost.style.cssText =
       'position:fixed;top:0;left:0;width:0;height:0;z-index:2147483645;pointer-events:none;';
-    shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    shadowRoot = shadowHost.attachShadow({ mode: 'closed' });
+    // Expose closed root reference strictly inside Chrome's ISOLATED content-script world (invisible to MAIN world)
+    try {
+      Object.defineProperty(window, '__CORRECTOR_AI_SHADOW_ROOT__', {
+        value: shadowRoot,
+        configurable: true,
+        enumerable: false,
+        writable: false
+      });
+    } catch {
+      // ignore
+    }
 
     const style = document.createElement('style');
     style.textContent = `
@@ -603,6 +679,12 @@
         color: #ffffff;
       }
       .zh-btn-primary:hover { background: #1d4ed8; }
+      .zh-btn-selected {
+        background: #0f766e;
+        border-color: #0f766e;
+        color: #ffffff;
+      }
+      .zh-btn-selected:hover { background: #115e59; }
       .zh-btn-nano {
         background: #f5f3ff;
         border-color: #c4b5fd;
@@ -624,6 +706,19 @@
         border-radius: 8px;
         padding: 9px 10px;
         background: #ffffff;
+      }
+      .zh-issue-meta-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+      }
+      .zh-issue-check {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        accent-color: #2563eb;
+        cursor: pointer;
       }
       .zh-issue-meta {
         display: flex;
@@ -732,6 +827,7 @@
       e.preventDefault(); // Keep focus in the text field
     });
     pillBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       if (popoverMode === 'panel') {
@@ -794,7 +890,7 @@
     activeFindingId = null;
     if (popoverEl) {
       popoverEl.classList.remove('open');
-      popoverEl.innerHTML = '';
+      popoverEl.replaceChildren();
     }
     if (wasOpen && checkFocus && activeEl) {
       const focused = document.activeElement;
@@ -813,7 +909,7 @@
 
   function hideAllUI() {
     closePopover({ checkFocus: false });
-    if (underlineLayer) underlineLayer.innerHTML = '';
+    if (underlineLayer) underlineLayer.replaceChildren();
     if (pillBtn) pillBtn.style.display = 'none';
   }
 
@@ -874,7 +970,7 @@
       mirror.style.whiteSpace = isSingleLine ? 'pre' : 'pre-wrap';
       mirror.style.wordWrap = isSingleLine ? 'normal' : 'break-word';
 
-      mirror.innerHTML = '';
+      mirror.replaceChildren();
       const flowContainer = isSingleLine ? document.createElement('span') : mirror;
       if (isSingleLine) {
         flowContainer.style.whiteSpace = 'pre';
@@ -950,7 +1046,11 @@
 
   function computeContentEditableRects(el, findings) {
     if (currentText.length > MAX_INLINE_UNDERLINE_CHARS) return [];
-    const { segments } = extractContentEditableModel(el);
+    const model =
+      currentCeModel && currentCeModel.segments.every((s) => el.contains(s.node))
+        ? currentCeModel
+        : (currentCeModel = extractContentEditableModel(el));
+    const { segments } = model;
     const elRect = el.getBoundingClientRect();
     const results = [];
 
@@ -1016,42 +1116,52 @@
     const certainCount = findings.filter((f) => f.confidence === 'CERTAIN').length;
     const totalCount = findings.length;
 
-    // 1. Render floating status pill
+    // 1. Render floating status pill using pure DOM nodes
     pillBtn.style.display = 'inline-flex';
     const pillTop = Math.min(window.innerHeight - 30, Math.max(6, rect.bottom - 30));
     const pillLeft = Math.min(window.innerWidth - 96, Math.max(6, rect.right - 88));
     pillBtn.style.top = `${pillTop}px`;
     pillBtn.style.left = `${pillLeft}px`;
 
-    let pillClass = 'zh-pill ';
-    let pillHtml = '';
-    if (nanoRunning) {
-      pillClass += 'zh-pill-nano';
-      pillHtml = `<span class="zh-pill-dot"></span><span class="zh-pill-nano-badge">✦ AI…</span>`;
-    } else if (certainCount > 0) {
-      pillClass += 'zh-pill-error';
-      pillHtml = `<span class="zh-pill-dot"></span><span>正</span><span class="zh-pill-count">${totalCount}</span>`;
-    } else if (totalCount > 0) {
-      pillClass += 'zh-pill-warn';
-      pillHtml = `<span class="zh-pill-dot"></span><span>正</span><span class="zh-pill-count">${totalCount}</span>`;
-    } else if (getEngineMode() === 'nano_only' && currentText !== lastNanoCheckedText) {
-      pillClass += 'zh-pill-clean';
-      pillHtml = `<span class="zh-pill-dot" style="background:#7c3aed;"></span><span>正 ✦</span>`;
-    } else {
-      pillClass += 'zh-pill-clean';
-      pillHtml = `<span class="zh-pill-dot"></span><span>正 ✓</span>`;
-    }
-    pillBtn.className = pillClass;
-    pillBtn.innerHTML = pillHtml;
+    const dotSpan = document.createElement('span');
+    dotSpan.className = 'zh-pill-dot';
 
-    // 2. Render inline underlines
-    underlineLayer.innerHTML = '';
+    if (nanoRunning) {
+      pillBtn.className = 'zh-pill zh-pill-nano';
+      const aiBadge = document.createElement('span');
+      aiBadge.className = 'zh-pill-nano-badge';
+      aiBadge.textContent = '✦ AI…';
+      pillBtn.replaceChildren(dotSpan, aiBadge);
+    } else if (certainCount > 0 || totalCount > 0) {
+      pillBtn.className = certainCount > 0 ? 'zh-pill zh-pill-error' : 'zh-pill zh-pill-warn';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = '正';
+      const countSpan = document.createElement('span');
+      countSpan.className = 'zh-pill-count';
+      countSpan.textContent = String(totalCount);
+      pillBtn.replaceChildren(dotSpan, labelSpan, countSpan);
+    } else if (getEngineMode() === 'nano_only' && currentText !== lastNanoCheckedText) {
+      pillBtn.className = 'zh-pill zh-pill-clean';
+      dotSpan.style.background = '#7c3aed';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = '正 ✦';
+      pillBtn.replaceChildren(dotSpan, labelSpan);
+    } else {
+      pillBtn.className = 'zh-pill zh-pill-clean';
+      const cleanSpan = document.createElement('span');
+      cleanSpan.textContent = '正 ✓';
+      pillBtn.replaceChildren(dotSpan, cleanSpan);
+    }
+
+    // 2. Render inline underlines (capped at MAX_INLINE_UNDERLINES to prevent DOM DoS)
+    underlineLayer.replaceChildren();
     let renderedBoxes = [];
     if (settings.showInlineUnderlines && findings.length > 0) {
+      const cappedFindings = findings.slice(0, MAX_INLINE_UNDERLINES);
       renderedBoxes =
         activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT'
-          ? computeInputRects(activeEl, currentText, findings)
-          : computeContentEditableRects(activeEl, findings);
+          ? computeInputRects(activeEl, currentText, cappedFindings)
+          : computeContentEditableRects(activeEl, cappedFindings);
 
       for (const box of renderedBoxes) {
         const div = document.createElement('div');
@@ -1076,6 +1186,7 @@
           scheduleHoverClose();
         });
         div.addEventListener('mousedown', (e) => {
+          if (!e.isTrusted) return;
           e.preventDefault();
           e.stopPropagation();
           openFindingCard(box.finding, box.anchorRect);
@@ -1116,14 +1227,6 @@
     popoverEl.style.top = `${Math.max(8, top)}px`;
   }
 
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
   function getSuggestionOptionsLocal(suggestion) {
     if (engineMod?.getSuggestionOptions) {
       return engineMod.getSuggestionOptions(suggestion);
@@ -1141,7 +1244,7 @@
         finding,
         text: currentText,
         profile: settings.profile,
-        standard: settings.standard,
+        standard: 'official',
         register: settings.register,
         engineMode: getEngineMode()
       });
@@ -1149,7 +1252,7 @@
       const params = new URLSearchParams({
         title: `[False Positive] "${finding.found || ''}" → "${finding.suggestion || ''}" (${settings.profile})`,
         labels: 'false-positive',
-        body: `Rule ID: ${finding.rule_id || 'unknown'}\nProfile: ${settings.profile}\nStandard: ${settings.standard}\nFlagged: ${finding.found || ''}\nSuggestion: ${finding.suggestion || ''}\n`
+        body: `Rule ID: ${finding.rule_id || 'unknown'}\nProfile: ${settings.profile}\nStandard: official\nFlagged: ${finding.found || ''}\nSuggestion: ${finding.suggestion || ''}\n`
       });
       url = `https://github.com/seventhmoon/chinese-locale-checker-extension/issues/new?${params.toString()}`;
     }
@@ -1162,7 +1265,7 @@
       url = issueReportMod.buildGeneralIssueUrl({
         type: 'l10n',
         profile: settings.profile,
-        standard: settings.standard,
+        standard: 'official',
         register: settings.register,
         engineMode: getEngineMode(),
         uiLanguage: settings.uiLanguage
@@ -1171,14 +1274,41 @@
       const params = new URLSearchParams({
         title: '[False Positive / L10n] ',
         labels: 'l10n',
-        body: `Profile: ${settings.profile}\nStandard: ${settings.standard}\n`
+        body: `Profile: ${settings.profile}\nStandard: official\n`
       });
       url = `https://github.com/seventhmoon/chinese-locale-checker-extension/issues/new?${params.toString()}`;
     }
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
-  function buildIssueCardElement(finding) {
+  function buildPopoverHeader(titleText, badgeText) {
+    const header = document.createElement('div');
+    header.className = 'zh-pop-header';
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'zh-pop-title';
+    titleSpan.appendChild(document.createTextNode(`${titleText} `));
+
+    const badge = document.createElement('span');
+    badge.className = 'zh-badge zh-badge-local';
+    badge.textContent = badgeText;
+    titleSpan.appendChild(badge);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'zh-close-btn';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      closePopover();
+    });
+
+    header.append(titleSpan, closeBtn);
+    return header;
+  }
+
+  function buildIssueCardElement(finding, { selectable = false, onToggleSelect = null } = {}) {
     const dict = getUiStrings();
     const card = document.createElement('div');
     card.className = 'zh-issue-card';
@@ -1200,29 +1330,46 @@
     const opts = getSuggestionOptionsLocal(finding.suggestion);
     const chipClass = finding.source === 'gemini-nano' ? 'zh-sug-chip zh-sug-chip-nano' : 'zh-sug-chip';
 
-    card.innerHTML = `
-      <div class="zh-issue-meta">
-        <span class="zh-issue-cat">${escapeHtml(catLabel)}</span>
-        <span class="${badgeClass}">${escapeHtml(badgeLabel)}</span>
-      </div>
-      <div class="zh-diff-row">
-        <span class="zh-found">${escapeHtml(finding.found)}</span>
-        <span class="zh-arrow">→</span>
-        <span class="zh-chips-slot"></span>
-      </div>
-      <p class="zh-rationale">${escapeHtml(finding.rationale)}</p>
-      <div class="zh-issue-actions">
-        <button type="button" class="zh-link-btn" data-action="ignore">${escapeHtml(
-          fmtStr(dict.btnIgnoreWord, { word: finding.found })
-        )}</button>
-        <button type="button" class="zh-link-btn" data-action="dismiss">${escapeHtml(dict.btnDismiss)}</button>
-        <button type="button" class="zh-link-btn zh-link-btn-report" data-action="report" title="${escapeHtml(
-          dict.btnReportFalsePositiveTitle || 'Report false positive on GitHub'
-        )}">${escapeHtml(dict.btnReportFalsePositive || 'Report')}</button>
-      </div>
-    `;
+    const meta = document.createElement('div');
+    meta.className = 'zh-issue-meta';
+    const catSpan = document.createElement('span');
+    catSpan.className = 'zh-issue-cat';
+    catSpan.textContent = catLabel;
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = badgeClass;
+    badgeSpan.textContent = badgeLabel;
 
-    const slot = card.querySelector('.zh-chips-slot');
+    if (selectable) {
+      const leftLabel = document.createElement('label');
+      leftLabel.className = 'zh-issue-meta-left';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'zh-issue-check';
+      cb.checked = selectedFindingIds.has(finding.id);
+      cb.setAttribute('aria-label', `Select fix for ${finding.found}`);
+      cb.addEventListener('change', (e) => {
+        if (!e.isTrusted) return;
+        if (cb.checked) selectedFindingIds.add(finding.id);
+        else selectedFindingIds.delete(finding.id);
+        if (typeof onToggleSelect === 'function') onToggleSelect();
+      });
+      leftLabel.append(cb, catSpan);
+      meta.append(leftLabel, badgeSpan);
+    } else {
+      meta.append(catSpan, badgeSpan);
+    }
+
+    const diffRow = document.createElement('div');
+    diffRow.className = 'zh-diff-row';
+    const foundSpan = document.createElement('span');
+    foundSpan.className = 'zh-found';
+    foundSpan.textContent = finding.found;
+    const arrowSpan = document.createElement('span');
+    arrowSpan.className = 'zh-arrow';
+    arrowSpan.textContent = '→';
+    const slot = document.createElement('span');
+    slot.className = 'zh-chips-slot';
+
     for (const opt of opts) {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -1230,34 +1377,65 @@
       chip.textContent = opt;
       chip.title = `${finding.found} → ${opt}`;
       chip.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         e.stopPropagation();
         applySingleFindingToField(finding, opt);
       });
       slot.appendChild(chip);
     }
+    diffRow.append(foundSpan, arrowSpan, slot);
 
-    card.querySelector('[data-action="ignore"]').addEventListener('click', async (e) => {
+    const rationaleP = document.createElement('p');
+    rationaleP.className = 'zh-rationale';
+    rationaleP.textContent = finding.rationale;
+
+    const actions = document.createElement('div');
+    actions.className = 'zh-issue-actions';
+
+    const ignoreBtn = document.createElement('button');
+    ignoreBtn.type = 'button';
+    ignoreBtn.className = 'zh-link-btn';
+    ignoreBtn.dataset.action = 'ignore';
+    ignoreBtn.textContent = fmtStr(dict.btnIgnoreWord, { word: finding.found });
+    ignoreBtn.addEventListener('click', async (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       await ignoreTerm(finding.found);
     });
 
-    card.querySelector('[data-action="dismiss"]').addEventListener('click', (e) => {
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'zh-link-btn';
+    dismissBtn.dataset.action = 'dismiss';
+    dismissBtn.textContent = dict.btnDismiss;
+    dismissBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
-      dismissedIds.add(finding.id);
-      dismissedIds.add(makeDismissKey(finding));
+      rememberDismissedId(finding.id);
+      rememberDismissedId(makeDismissKey(finding));
+      selectedFindingIds.delete(finding.id);
       if (popoverMode === 'card') closePopover();
       renderOverlay();
     });
 
-    card.querySelector('[data-action="report"]').addEventListener('click', (e) => {
+    const reportBtn = document.createElement('button');
+    reportBtn.type = 'button';
+    reportBtn.className = 'zh-link-btn zh-link-btn-report';
+    reportBtn.dataset.action = 'report';
+    reportBtn.title = dict.btnReportFalsePositiveTitle || 'Report false positive on GitHub';
+    reportBtn.textContent = dict.btnReportFalsePositive || 'Report';
+    reportBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       openFindingReport(finding);
     });
 
+    actions.append(ignoreBtn, dismissBtn, reportBtn);
+    card.append(meta, diffRow, rationaleP, actions);
     return card;
   }
 
@@ -1265,23 +1443,13 @@
     const dict = getUiStrings();
     popoverMode = 'card';
     activeFindingId = finding.id;
-    popoverEl.innerHTML = '';
 
-    const header = document.createElement('div');
-    header.className = 'zh-pop-header';
-    header.innerHTML = `
-      <span class="zh-pop-title">Corrector Ai <span class="zh-badge zh-badge-local">${escapeHtml(
-        dict.inpageLocalBadge
-      )}</span></span>
-      <button type="button" class="zh-close-btn" aria-label="Close">×</button>
-    `;
-    header.querySelector('.zh-close-btn').addEventListener('click', () => closePopover());
-
+    const header = buildPopoverHeader('Corrector Ai', dict.inpageLocalBadge);
     const body = document.createElement('div');
     body.className = 'zh-pop-body';
     body.appendChild(buildIssueCardElement(finding));
 
-    popoverEl.append(header, body);
+    popoverEl.replaceChildren(header, body);
     popoverEl.classList.add('open');
     positionPopoverNear(anchorRect);
   }
@@ -1297,21 +1465,17 @@
 
   function renderPanelPopoverContent() {
     const dict = getUiStrings();
+    const prevBody = popoverEl?.querySelector('.zh-pop-body');
+    const savedScrollTop = prevBody ? prevBody.scrollTop : 0;
+
     const findings = getCombinedFindings();
+    const validIds = new Set(findings.map((f) => f.id));
+    for (const id of selectedFindingIds) {
+      if (!validIds.has(id)) selectedFindingIds.delete(id);
+    }
     const certainFindings = findings.filter((f) => f.confidence === 'CERTAIN');
 
-    popoverEl.innerHTML = '';
-
-    const header = document.createElement('div');
-    header.className = 'zh-pop-header';
-    header.innerHTML = `
-      <span class="zh-pop-title">
-        ${escapeHtml(dict.inpagePanelTitle)}
-        <span class="zh-badge zh-badge-local">${escapeHtml(dict.inpageLocalBadge)}</span>
-      </span>
-      <button type="button" class="zh-close-btn" aria-label="Close">×</button>
-    `;
-    header.querySelector('.zh-close-btn').addEventListener('click', () => closePopover());
+    const header = buildPopoverHeader(dict.inpagePanelTitle, dict.inpageLocalBadge);
 
     const toolbar = document.createElement('div');
     toolbar.className = 'zh-pop-toolbar';
@@ -1330,29 +1494,25 @@
       await updateSettings({ profile: profileSel.value });
     });
 
-    const stdSel = document.createElement('select');
-    stdSel.className = 'zh-select';
-    stdSel.innerHTML = `
-      <option value="ui" ${settings.standard === 'ui' ? 'selected' : ''}>${escapeHtml(dict.stdUi)}</option>
-      <option value="official" ${settings.standard === 'official' ? 'selected' : ''}>${escapeHtml(dict.stdOfficial)}</option>
-    `;
-    stdSel.addEventListener('change', async () => {
-      await updateSettings({ standard: stdSel.value });
-    });
-
     const engineMode = getEngineMode();
     const engineSel = document.createElement('select');
     engineSel.className = 'zh-select';
-    engineSel.innerHTML = `
-      <option value="nano_only" ${engineMode === 'nano_only' ? 'selected' : ''}>${escapeHtml(dict.engineNanoOnly || 'Nano Only')}</option>
-      <option value="hybrid" ${engineMode === 'hybrid' ? 'selected' : ''}>${escapeHtml(dict.engineHybrid || 'Rules + Nano')}</option>
-      <option value="rules" ${engineMode === 'rules' ? 'selected' : ''}>${escapeHtml(dict.engineRules || 'Rules Only')}</option>
-    `;
+    for (const [val, label] of [
+      ['nano_only', dict.engineNanoOnly || 'Nano Only'],
+      ['hybrid', dict.engineHybrid || 'Rules + Nano'],
+      ['rules', dict.engineRules || 'Rules Only']
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      if (val === engineMode) opt.selected = true;
+      engineSel.appendChild(opt);
+    }
     engineSel.addEventListener('change', async () => {
       await updateSettings({ engineMode: engineSel.value });
     });
 
-    toolbar.append(profileSel, stdSel, engineSel);
+    toolbar.append(profileSel, engineSel);
 
     if (certainFindings.length > 0) {
       const fixAllBtn = document.createElement('button');
@@ -1360,11 +1520,28 @@
       fixAllBtn.className = 'zh-btn zh-btn-primary';
       fixAllBtn.textContent = fmtStr(dict.inpageFixAllFmt, { n: certainFindings.length });
       fixAllBtn.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         applyAllCertainToField();
       });
       toolbar.appendChild(fixAllBtn);
     }
+
+    const fixSelectedBtn = document.createElement('button');
+    fixSelectedBtn.type = 'button';
+    fixSelectedBtn.className = 'zh-btn zh-btn-selected';
+    const syncSelectedBtn = () => {
+      const n = selectedFindingIds.size;
+      fixSelectedBtn.hidden = n === 0;
+      fixSelectedBtn.textContent = `Fix Selected (${n})`;
+    };
+    syncSelectedBtn();
+    fixSelectedBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      applySelectedToField();
+    });
+    toolbar.appendChild(fixSelectedBtn);
 
     if (isNanoActive()) {
       const nanoBtn = document.createElement('button');
@@ -1373,6 +1550,7 @@
       nanoBtn.disabled = nanoRunning;
       nanoBtn.textContent = nanoRunning ? dict.inpageNanoChecking : dict.inpageNanoBtn;
       nanoBtn.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         triggerNanoAudit(true);
       });
@@ -1386,36 +1564,39 @@
       const empty = document.createElement('div');
       empty.className = 'zh-empty';
       if (engineMode === 'nano_only' && currentText !== lastNanoCheckedText) {
-        empty.innerHTML = `
-          <strong style="color:#6d28d9;">${escapeHtml(dict.inpageNanoOnlyWaiting || '✦ Nano Only mode')}</strong>
-          <div style="margin-bottom:8px;">${escapeHtml(
-            lastNanoStatusNote ||
-              dict.inpageNanoOnlyWaitingSub ||
-              'Click "✦ Gemini Nano" above to check locally.'
-          )}</div>
-          <button type="button" class="zh-btn" data-action="switch-hybrid">${escapeHtml(
-            dict.btnSwitchToRules || 'Switch to Rules + Nano'
-          )}</button>
-        `;
-        empty.querySelector('[data-action="switch-hybrid"]').addEventListener('click', (e) => {
+        const strong = document.createElement('strong');
+        strong.style.color = '#6d28d9';
+        strong.textContent = dict.inpageNanoOnlyWaiting || '✦ Nano Only mode';
+        const sub = document.createElement('div');
+        sub.style.marginBottom = '8px';
+        sub.textContent =
+          lastNanoStatusNote ||
+          dict.inpageNanoOnlyWaitingSub ||
+          'Click "✦ Gemini Nano" above to check locally.';
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'zh-btn';
+        switchBtn.textContent = dict.btnSwitchToRules || 'Switch to Rules + Nano';
+        switchBtn.addEventListener('click', (e) => {
+          if (!e.isTrusted) return;
           e.preventDefault();
           updateSettings({ engineMode: 'hybrid' });
         });
+        empty.append(strong, sub, switchBtn);
       } else {
-        empty.innerHTML = `
-          <strong>${escapeHtml(dict.inpageCleanTitle)}</strong>
-          <span>${escapeHtml(
-            fmtStr(dict.inpageCleanSubFmt, {
-              profile: settings.profile,
-              std: settings.standard === 'ui' ? dict.stdUi : dict.stdOfficial
-            })
-          )}</span>
-        `;
+        const strong = document.createElement('strong');
+        strong.textContent = dict.inpageCleanTitle;
+        const span = document.createElement('span');
+        span.textContent = fmtStr(dict.inpageCleanSubFmt, {
+          profile: settings.profile,
+          std: dict.stdOfficial
+        });
+        empty.append(strong, span);
       }
       body.appendChild(empty);
     } else {
       for (const f of findings) {
-        body.appendChild(buildIssueCardElement(f));
+        body.appendChild(buildIssueCardElement(f, { selectable: true, onToggleSelect: syncSelectedBtn }));
       }
     }
 
@@ -1428,23 +1609,30 @@
           ? dict.inpageFootNanoEnabled
           : dict.inpageFootRulesOnly;
     const footText = lastNanoStatusNote || defaultFoot;
-    note.innerHTML = `
-      <span>${escapeHtml(footText)}</span>
-      <span class="zh-note-actions">
-        <button type="button" class="zh-link-btn" data-action="report-general" title="${escapeHtml(
-          dict.btnReportFalsePositiveTitle || 'Report issue on GitHub'
-        )}">${escapeHtml(dict.btnReportIssue || 'Report Issue')}</button>
-        <button type="button" class="zh-link-btn" data-action="workbench">${escapeHtml(
-          dict.inpageOpenWorkbench
-        )}</button>
-      </span>
-    `;
-    note.querySelector('[data-action="report-general"]').addEventListener('click', (e) => {
+    const noteSpan = document.createElement('span');
+    noteSpan.textContent = footText;
+
+    const noteActions = document.createElement('span');
+    noteActions.className = 'zh-note-actions';
+
+    const reportGenBtn = document.createElement('button');
+    reportGenBtn.type = 'button';
+    reportGenBtn.className = 'zh-link-btn';
+    reportGenBtn.title = dict.btnReportFalsePositiveTitle || 'Report issue on GitHub';
+    reportGenBtn.textContent = dict.btnReportIssue || 'Report Issue';
+    reportGenBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       openGeneralReport();
     });
-    note.querySelector('[data-action="workbench"]').addEventListener('click', async (e) => {
+
+    const wbBtn = document.createElement('button');
+    wbBtn.type = 'button';
+    wbBtn.className = 'zh-link-btn';
+    wbBtn.textContent = dict.inpageOpenWorkbench;
+    wbBtn.addEventListener('click', async (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       if (!isExtensionContextValid()) return;
       try {
@@ -1459,7 +1647,13 @@
       }
     });
 
-    popoverEl.append(header, toolbar, body, note);
+    noteActions.append(reportGenBtn, wbBtn);
+    note.append(noteSpan, noteActions);
+
+    popoverEl.replaceChildren(header, toolbar, body, note);
+    if (savedScrollTop > 0) {
+      body.scrollTop = savedScrollTop;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1467,6 +1661,8 @@
   // ---------------------------------------------------------------------------
 
   function setNativeInputValue(el, newValue, nextCursor) {
+    const savedScrollTop = el.scrollTop;
+    const savedScrollLeft = el.scrollLeft;
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (setter) {
@@ -1481,6 +1677,8 @@
         // ignore unsupported input types
       }
     }
+    el.scrollTop = savedScrollTop;
+    el.scrollLeft = savedScrollLeft;
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -1532,16 +1730,40 @@
     return parts[0] || raw;
   }
 
-  function applyAllFixesLocal(text, findings) {
-    if (engineMod?.applyAllFixes) {
+  function adjustNanoAfterEditLocal(start, end, replacement, nextText) {
+    if (nanoFindings.length === 0) return;
+    if (engineMod?.adjustFindingsAfterEdit) {
+      nanoFindings = engineMod.adjustFindingsAfterEdit(nanoFindings, start, end, replacement, nextText);
+    } else {
+      const delta = String(replacement || '').length - (end - start);
+      nanoFindings = nanoFindings
+        .filter((f) => !(f.end > start && f.start < end))
+        .map((f) => {
+          const ns = f.start >= end ? f.start + delta : f.start;
+          const ne = f.start >= end ? f.end + delta : f.end;
+          return { ...f, start: ns, end: ne };
+        })
+        .filter((f) => nextText.slice(f.start, f.end) === f.found);
+    }
+    if (lastNanoCheckedText) {
+      lastNanoCheckedText = nextText;
+    }
+  }
+
+  function applyAllFixesLocal(text, findings, certainOnly = true) {
+    if (certainOnly && engineMod?.applyAllFixes) {
       return engineMod.applyAllFixes(text, findings, { certainOnly: true });
     }
+    if (!certainOnly && engineMod?.applySelectedFixes) {
+      return engineMod.applySelectedFixes(text, findings);
+    }
     const eligible = findings
-      .filter((f) => f.confidence === 'CERTAIN' && f.suggestion && f.found !== f.suggestion)
+      .filter((f) => (!certainOnly || f.confidence === 'CERTAIN') && f.suggestion && f.found !== f.suggestion)
       .sort((a, b) => b.start - a.start);
     let updated = text;
     let lastStart = Infinity;
     let appliedCount = 0;
+    const appliedEdits = [];
     for (const f of eligible) {
       if (f.end > lastStart) continue;
       if (updated.slice(f.start, f.end) !== f.found) continue;
@@ -1549,8 +1771,9 @@
       updated = updated.slice(0, f.start) + rep + updated.slice(f.end);
       lastStart = f.start;
       appliedCount += 1;
+      appliedEdits.push({ start: f.start, end: f.end, replacement: rep });
     }
-    return { text: updated, appliedCount };
+    return { text: updated, appliedCount, appliedEdits };
   }
 
   function applySingleFindingToField(finding, chosenReplacement) {
@@ -1568,41 +1791,67 @@
       end = idx + finding.found.length;
     }
 
+    const nextText = text.slice(0, start) + replacement + text.slice(end);
+    selectedFindingIds.delete(finding.id);
+
     if (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT') {
-      const next = text.slice(0, start) + replacement + text.slice(end);
-      setNativeInputValue(activeEl, next, start + replacement.length);
+      setNativeInputValue(activeEl, nextText, start + replacement.length);
     } else {
       replaceInContentEditable(activeEl, start, end, replacement, finding.found);
     }
+
+    // Shift remaining Gemini Nano findings instead of discarding them & restarting from scratch
+    adjustNanoAfterEditLocal(start, end, replacement, getFieldText(activeEl));
 
     if (popoverMode === 'card') closePopover();
     runRuleAuditNow();
   }
 
-  function applyAllCertainToField() {
-    if (!activeEl) return;
-    const findings = getCombinedFindings().filter((f) => f.confidence === 'CERTAIN');
-    if (findings.length === 0) return;
+  function applyFindingBatchToField(findingsBatch) {
+    if (!activeEl || !Array.isArray(findingsBatch) || findingsBatch.length === 0) return;
 
     const text = getFieldText(activeEl);
     if (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT') {
-      const { text: updated } = applyAllFixesLocal(text, findings);
+      let workingText = text;
+      const { text: updated, appliedEdits } = applyAllFixesLocal(text, findingsBatch, false);
       setNativeInputValue(activeEl, updated, updated.length);
+      if (Array.isArray(appliedEdits)) {
+        for (const edit of appliedEdits) {
+          const afterStep = workingText.slice(0, edit.start) + edit.replacement + workingText.slice(edit.end);
+          adjustNanoAfterEditLocal(edit.start, edit.end, edit.replacement, afterStep);
+          workingText = afterStep;
+        }
+      }
     } else {
       // Apply right-to-left so earlier DOM offsets remain valid
-      const sorted = [...findings].sort((a, b) => b.start - a.start);
+      const sorted = [...findingsBatch].sort((a, b) => b.start - a.start);
       let lastStart = Infinity;
+      let workingText = text;
       for (const f of sorted) {
         if (f.end > lastStart) continue;
         const primary = getPrimarySuggestionLocal(f.suggestion);
         if (!primary || f.found === primary) continue;
         if (replaceInContentEditable(activeEl, f.start, f.end, primary, f.found)) {
+          const afterStep = workingText.slice(0, f.start) + primary + workingText.slice(f.end);
+          adjustNanoAfterEditLocal(f.start, f.end, primary, afterStep);
+          workingText = afterStep;
           lastStart = f.start;
         }
       }
     }
 
+    selectedFindingIds.clear();
     runRuleAuditNow();
+  }
+
+  function applySelectedToField() {
+    const chosen = getCombinedFindings().filter((f) => selectedFindingIds.has(f.id));
+    applyFindingBatchToField(chosen);
+  }
+
+  function applyAllCertainToField() {
+    const findings = getCombinedFindings().filter((f) => f.confidence === 'CERTAIN');
+    applyFindingBatchToField(findings);
   }
 
   // ---------------------------------------------------------------------------
@@ -1639,7 +1888,8 @@
       hideAllUI();
       return;
     }
-    const text = getFieldText(activeEl);
+    const rawText = getFieldText(activeEl);
+    const text = rawText.length > MAX_INLINE_TEXT_LENGTH ? rawText.slice(0, MAX_INLINE_TEXT_LENGTH) : rawText;
     currentText = text;
     if (!CJK_RE.test(text)) {
       ruleFindings = [];
@@ -1714,7 +1964,7 @@
         options: {
           profile: settings.profile,
           register: settings.register,
-          standard: settings.standard
+          standard: 'official'
         },
         existingFindings: ruleFindings
       });
@@ -1810,6 +2060,7 @@
     if (!el || !isFieldLargeEnough(el)) return;
     activeEl = el;
     dismissedIds.clear();
+    selectedFindingIds.clear();
     lastNanoCheckedText = '';
     lastNanoStatusNote = '';
 
@@ -1860,6 +2111,7 @@
       activeEl.removeEventListener('compositionend', handleCompEnd);
     }
     activeEl = null;
+    currentCeModel = null;
     mirrorGeometryCache = null;
     if (nanoRunning && isExtensionContextValid()) {
       nanoRequestSeq += 1;

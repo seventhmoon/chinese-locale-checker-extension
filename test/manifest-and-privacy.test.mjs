@@ -180,3 +180,92 @@ test('release ZIP archive builds cleanly and excludes all dev, doc, and OS metad
   }
 });
 
+test('security audit: zero leaked API keys or credentials and anti-fingerprinting enabled', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'manifest.json'), 'utf8'));
+  for (const war of manifest.web_accessible_resources || []) {
+    assert.equal(war.use_dynamic_url, true, 'web_accessible_resources must set use_dynamic_url: true');
+  }
+
+  const allTextFiles = walkFiles(REPO_ROOT, ['.js', '.mjs', '.json', '.html', '.css', '.md', '.sh', '.yml']);
+  const secretPatterns = [
+    /\bAIza[0-9A-Za-z_-]{35}\b/,
+    /\bsk-[A-Za-z0-9]{20,}\b/,
+    /\bgh[pousr]_[A-Za-z0-9]{30,}\b/,
+    /\bgithub_pat_[A-Za-z0-9_]{30,}\b/,
+    /\bglpat-[A-Za-z0-9_-]{20,}\b/,
+    /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/,
+    /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/
+  ];
+
+  for (const file of allTextFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const pat of secretPatterns) {
+      assert.equal(
+        pat.test(content),
+        false,
+        `Potential secret pattern ${pat} detected in ${path.relative(REPO_ROOT, file)}`
+      );
+    }
+  }
+
+  // Verify settings schema whitelisting rejects unexpected keys (including legacy standard) and invalid hostnames
+  const { mergeSettings, saveSettings } = await import('../core/settings.js');
+  const polluted = mergeSettings({
+    enabled: 'not-a-bool',
+    profile: '<script>alert(1)</script>',
+    standard: 'evil',
+    arbitraryInjectedKey: 'should-be-dropped',
+    disabledCategories: ['kanji_bleed', 'unknown_cat'],
+    disabledHosts: ['  Example.COM ', 'https://evil.test/path', '<img onerror=alert(1)>', 'sub.domain.hk']
+  });
+  assert.equal(polluted.enabled, true);
+  assert.equal(polluted.profile, 'zh-Hant-HK');
+  assert.equal('standard' in polluted, false);
+  assert.equal('arbitraryInjectedKey' in polluted, false);
+  assert.deepEqual(polluted.disabledCategories, ['kanji_bleed']);
+  assert.deepEqual(polluted.disabledHosts, ['example.com', 'sub.domain.hk']);
+
+  // Verify concurrent saveSettings calls serialize cleanly without clobbering earlier writes
+  let mockStore = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async () => ({ ...mockStore }),
+        set: async (patch) => {
+          await new Promise((r) => setTimeout(r, 15));
+          Object.assign(mockStore, patch);
+        }
+      }
+    }
+  };
+  try {
+    await Promise.all([
+      saveSettings({ profile: 'zh-Hant-TW' }),
+      saveSettings({ ignoredTerms: ['測試詞'] }),
+      saveSettings({ showAdvisories: false })
+    ]);
+    assert.equal(mockStore.correctorAiSettings.profile, 'zh-Hant-TW');
+    assert.deepEqual(mockStore.correctorAiSettings.ignoredTerms, ['測試詞']);
+    assert.equal(mockStore.correctorAiSettings.showAdvisories, false);
+  } finally {
+    delete globalThis.chrome;
+  }
+
+  // Verify zero innerHTML usage across all extension JS files (Trusted Types & DOM XSS safe)
+  const extJsFiles = walkFiles(REPO_ROOT, ['.js']);
+  for (const jsFile of extJsFiles) {
+    const src = fs.readFileSync(jsFile, 'utf8');
+    assert.equal(
+      /\.innerHTML\b/.test(src),
+      false,
+      `innerHTML prohibited in ${path.relative(REPO_ROOT, jsFile)} (use createElement + textContent + replaceChildren)`
+    );
+  }
+
+  // Verify user-facing UI surfaces do not expose the removed Normative Standard switcher
+  for (const relUi of ['popup/popup.html', 'sidepanel/sidepanel.html', 'content/content.js']) {
+    const uiSrc = fs.readFileSync(path.join(REPO_ROOT, relUi), 'utf8');
+    assert.equal(/UI \/ Commercial/i.test(uiSrc), false, `${relUi} must not expose UI / Commercial switcher`);
+    assert.equal(/data-standard/i.test(uiSrc), false, `${relUi} must not contain data-standard controls`);
+  }
+});

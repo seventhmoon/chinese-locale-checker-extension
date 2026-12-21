@@ -10,6 +10,8 @@ import {
   lookupTerms,
   applyFix,
   applyAllFixes,
+  applySelectedFixes,
+  adjustFindingsAfterEdit,
   getSuggestionOptions
 } from '../core/zh-audit-engine.js';
 import { loadBundledShards } from '../core/shards-loader.js';
@@ -71,6 +73,7 @@ let lastNanoCheckedInput = null;
 let wbNanoAbort = null;
 let wbNanoAutoTimer = null;
 let dismissedCheckerKeys = new Set();
+let selectedFindingIds = new Set();
 let undoSnapshot = null;
 let lastLocalizationResult = null;
 
@@ -78,10 +81,10 @@ let lastLocalizationResult = null;
 const spUiLang = document.getElementById('sp-ui-lang');
 const tablistEl = document.getElementById('wb-tablist');
 const chkProfile = document.getElementById('chk-profile');
-const chkStandard = document.getElementById('chk-standard');
 const chkEngineMode = document.getElementById('chk-engine-mode');
 const selectSamplePreset = document.getElementById('select-sample-preset');
 const chkInput = document.getElementById('chk-input');
+const btnFixSelected = document.getElementById('btn-fix-selected');
 const btnFixAll = document.getElementById('btn-fix-all');
 const btnNanoCheck = document.getElementById('btn-nano-check');
 const btnNanoPolish = document.getElementById('btn-nano-polish');
@@ -93,7 +96,6 @@ const chkSummary = document.getElementById('chk-summary');
 const chkNanoStatus = document.getElementById('chk-nano-status');
 const chkResults = document.getElementById('chk-results');
 
-const locStandard = document.getElementById('loc-standard');
 const locInput = document.getElementById('loc-input');
 const btnLocSample = document.getElementById('btn-loc-sample');
 const btnRunLocalize = document.getElementById('btn-run-localize');
@@ -102,7 +104,6 @@ const locCarveouts = document.getElementById('loc-carveouts');
 const locOutputs = document.getElementById('loc-outputs');
 
 const glossQuery = document.getElementById('gloss-query');
-const glossStandard = document.getElementById('gloss-standard');
 const glossSummary = document.getElementById('gloss-summary');
 const glossResults = document.getElementById('gloss-results');
 
@@ -117,14 +118,6 @@ const btnGuideReportBug = document.getElementById('btn-guide-report-bug');
 
 function currentDict() {
   return getDict(settings?.uiLanguage || 'auto');
-}
-
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 async function copyTextSafely(text) {
@@ -153,7 +146,6 @@ function clearUndoSnapshot() {
 function activateTab(tabName, { moveFocus = false } = {}) {
   const validTabs = new Set(['checker', 'localizer', 'glossary', 'dictionary', 'guide']);
   const target = validTabs.has(tabName) ? tabName : 'checker';
-
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     const selected = btn.dataset.tab === target;
     btn.classList.toggle('active', selected);
@@ -208,7 +200,7 @@ function setupTabs() {
 }
 
 function populateUiLangSelector(dict) {
-  spUiLang.innerHTML = '';
+  spUiLang.replaceChildren();
   for (const opt of UI_LANGUAGE_OPTIONS) {
     const o = document.createElement('option');
     o.value = opt.id;
@@ -220,7 +212,7 @@ function populateUiLangSelector(dict) {
 
 function populateProfileSelector(dict) {
   const prev = chkProfile.value || settings?.profile || 'zh-Hant-HK';
-  chkProfile.innerHTML = '';
+  chkProfile.replaceChildren();
   for (const p of SUPPORTED_PROFILES) {
     const opt = document.createElement('option');
     opt.value = p.id;
@@ -248,8 +240,6 @@ function applyUiLocalization() {
   document.getElementById('tab-btn-dictionary').textContent = dict.tabDictionary;
   document.getElementById('tab-btn-guide').textContent = dict.tabGuide;
 
-  document.getElementById('opt-chk-ui').textContent = dict.stdUi;
-  document.getElementById('opt-chk-official').textContent = dict.stdOfficial;
   chkEngineMode.setAttribute('aria-label', dict.labelEngineMode);
   document.getElementById('opt-chk-eng-nano').textContent = dict.engineNanoOnly;
   document.getElementById('opt-chk-eng-hybrid').textContent = dict.engineHybrid;
@@ -266,16 +256,12 @@ function applyUiLocalization() {
   btnCopyChk.textContent = dict.btnCopy;
   btnClearChk.textContent = dict.btnClear;
 
-  document.getElementById('opt-loc-ui').textContent = dict.stdUi;
-  document.getElementById('opt-loc-official').textContent = dict.stdOfficial;
   btnLocSample.textContent = dict.btnLocSample;
   locInput.placeholder = dict.locPlaceholder;
   btnRunLocalize.textContent = dict.btnRunLocalize;
   btnCopyAllLoc.textContent = dict.btnCopyAllMd;
 
   glossQuery.placeholder = dict.glossPlaceholder;
-  document.getElementById('opt-gloss-official').textContent = dict.stdOfficial;
-  document.getElementById('opt-gloss-ui').textContent = dict.stdUi;
 
   document.getElementById('i18n-dict-title').textContent = dict.dictTitle;
   document.getElementById('i18n-dict-sub').textContent = dict.dictSub;
@@ -313,17 +299,32 @@ function applyUiLocalization() {
   btnGuideReportBug.textContent = dict.btnReportBugGeneral;
 }
 
-function runCheckerAudit() {
+function updateSelectedButton(allFindings) {
+  if (!btnFixSelected) return;
+  const validIds = new Set(allFindings.map((f) => f.id));
+  for (const id of selectedFindingIds) {
+    if (!validIds.has(id)) selectedFindingIds.delete(id);
+  }
+  const count = selectedFindingIds.size;
+  btnFixSelected.hidden = count === 0;
+  btnFixSelected.disabled = count === 0;
+  btnFixSelected.textContent = count > 0 ? `Fix Selected (${count})` : 'Fix Selected';
+}
+
+function runCheckerAudit({ preserveScroll = false } = {}) {
   const dict = currentDict();
+  const savedScrollY = preserveScroll ? window.scrollY : 0;
   const text = chkInput.value;
   if (!text.trim()) {
     lastRuleFindings = [];
     lastNanoFindings = [];
     lastNanoCheckedInput = null;
+    selectedFindingIds.clear();
     chkSummary.textContent = dict.chkEmptyPrompt;
     btnFixAll.disabled = true;
     btnFixAll.textContent = dict.btnFixAll;
-    chkResults.innerHTML = '';
+    updateSelectedButton([]);
+    chkResults.replaceChildren();
     return;
   }
 
@@ -335,12 +336,85 @@ function runCheckerAudit() {
       {
         ...settings,
         profile: chkProfile.value,
-        standard: chkStandard.value
+        standard: 'official'
       },
       shards
     );
   }
   renderCheckerResults();
+  if (preserveScroll) {
+    window.scrollTo({ top: savedScrollY, behavior: 'instant' });
+  }
+}
+
+function createEmptyState(message, strongText = '') {
+  const div = document.createElement('div');
+  div.className = 'empty-state';
+  div.appendChild(document.createTextNode(message));
+  if (strongText) {
+    const strong = document.createElement('strong');
+    strong.textContent = strongText;
+    div.appendChild(strong);
+    div.appendChild(document.createTextNode('.'));
+  }
+  return div;
+}
+
+async function copyTextWithFeedback(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Copied!';
+  } catch {
+    btn.textContent = 'Copy failed';
+  }
+  setTimeout(() => {
+    btn.textContent = 'Copy';
+  }, 1200);
+}
+
+function applySingleWorkbenchFix(finding, replacement) {
+  const savedInputScroll = chkInput.scrollTop;
+  const before = chkInput.value;
+  let start = finding.start;
+  let end = finding.end;
+  if (before.slice(start, end) !== finding.found) {
+    const nearby = before.indexOf(finding.found, Math.max(0, start - 16));
+    if (nearby === -1) return;
+    start = nearby;
+    end = nearby + finding.found.length;
+  }
+  const nextText = applyFix(before, { ...finding, start, end }, replacement);
+  if (nextText === before) return;
+
+  chkInput.value = nextText;
+  chkInput.scrollTop = savedInputScroll;
+  selectedFindingIds.delete(finding.id);
+
+  // Shift remaining Gemini Nano findings instead of wiping them & starting over
+  lastNanoFindings = adjustFindingsAfterEdit(lastNanoFindings, start, end, replacement, nextText);
+  runCheckerAudit({ preserveScroll: true });
+}
+
+function applySelectedWorkbenchFixes() {
+  const all = [...lastRuleFindings, ...lastNanoFindings];
+  const chosen = all.filter((f) => selectedFindingIds.has(f.id));
+  if (chosen.length === 0) return;
+
+  const savedInputScroll = chkInput.scrollTop;
+  let workingText = chkInput.value;
+  let nextNano = lastNanoFindings;
+  const { text: updated, appliedEdits } = applySelectedFixes(workingText, chosen);
+  for (const edit of appliedEdits) {
+    const afterStep = workingText.slice(0, edit.start) + edit.replacement + workingText.slice(edit.end);
+    nextNano = adjustFindingsAfterEdit(nextNano, edit.start, edit.end, edit.replacement, afterStep);
+    workingText = afterStep;
+  }
+
+  chkInput.value = updated;
+  chkInput.scrollTop = savedInputScroll;
+  lastNanoFindings = nextNano;
+  selectedFindingIds.clear();
+  runCheckerAudit({ preserveScroll: true });
 }
 
 function renderCheckerResults() {
@@ -362,30 +436,31 @@ function renderCheckerResults() {
   btnFixAll.disabled = certainCount === 0;
   btnFixAll.textContent =
     certainCount > 0 ? fmt(dict.btnFixAllCount, { n: certainCount }) : dict.btnFixAll;
+  updateSelectedButton(all);
 
   if (all.length === 0) {
     if (chkEngineMode.value === 'nano_only' && lastNanoCheckedInput !== chkInput.value) {
       chkSummary.textContent = dict.chkNanoOnlyPrompt;
-      chkResults.innerHTML = `
-        <div class="empty-state">
-          <div style="margin-bottom:8px;">${escapeHtml(dict.chkNanoOnlyPrompt)}</div>
-          <button type="button" class="btn" id="btn-empty-switch-hybrid">${escapeHtml(
-            dict.btnSwitchToRules
-          )}</button>
-        </div>
-      `;
-      document.getElementById('btn-empty-switch-hybrid')?.addEventListener('click', async () => {
+      const box = document.createElement('div');
+      box.className = 'empty-state';
+      const msg = document.createElement('div');
+      msg.style.marginBottom = '8px';
+      msg.textContent = dict.chkNanoOnlyPrompt;
+      const switchBtn = document.createElement('button');
+      switchBtn.type = 'button';
+      switchBtn.className = 'btn';
+      switchBtn.textContent = dict.btnSwitchToRules;
+      switchBtn.addEventListener('click', async () => {
         chkEngineMode.value = 'hybrid';
         settings = await saveSettings({ engineMode: 'hybrid' });
         runCheckerAudit();
       });
+      box.append(msg, switchBtn);
+      chkResults.replaceChildren(box);
       return;
     }
-    const stdName = chkStandard.value === 'ui' ? dict.stdUi : dict.stdOfficial;
-    chkSummary.textContent = fmt(dict.chkCleanFmt, { profile: chkProfile.value, std: stdName });
-    chkResults.innerHTML = `<div class="empty-state">${escapeHtml(
-      fmt(dict.chkNoIssuesFmt, { profile: chkProfile.value })
-    )}</div>`;
+    chkSummary.textContent = fmt(dict.chkCleanFmt, { profile: chkProfile.value, std: dict.stdOfficial });
+    chkResults.replaceChildren(createEmptyState(fmt(dict.chkNoIssuesFmt, { profile: chkProfile.value })));
     return;
   }
 
@@ -394,7 +469,7 @@ function renderCheckerResults() {
     advisory: advisoryCount,
     chars: charCount
   });
-  chkResults.innerHTML = '';
+  chkResults.replaceChildren();
 
   for (const f of all) {
     const card = document.createElement('div');
@@ -414,29 +489,42 @@ function renderCheckerResults() {
           : dict.badgeAdvisory;
     const catLabel = dict.categories?.[f.category] || f.rule_id;
 
-    card.innerHTML = `
-      <div class="issue-head">
-        <span class="issue-meta-text">L${f.line}:C${f.column} • ${escapeHtml(catLabel)}</span>
-        <span class="${pillCls}">${escapeHtml(pillText)}</span>
-      </div>
-      <div class="diff-line">
-        <span class="found-text">${escapeHtml(f.found)}</span>
-        <span style="color:#94a3b8;font-weight:700;">→</span>
-        <span class="chips"></span>
-      </div>
-      <p class="rationale">${escapeHtml(f.rationale)}</p>
-      <div class="card-actions">
-        <button type="button" class="link-btn" data-action="ignore">${escapeHtml(
-          fmt(dict.btnIgnoreWord, { word: f.found })
-        )}</button>
-        <button type="button" class="link-btn" data-action="dismiss">${escapeHtml(dict.btnDismiss)}</button>
-        <button type="button" class="link-btn link-btn-report" data-action="report" title="${escapeHtml(
-          dict.btnReportFalsePositiveTitle
-        )}">${escapeHtml(dict.btnReportFalsePositive)}</button>
-      </div>
-    `;
+    const head = document.createElement('div');
+    head.className = 'issue-head';
 
-    const chips = card.querySelector('.chips');
+    const headLeft = document.createElement('label');
+    headLeft.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = selectedFindingIds.has(f.id);
+    checkbox.setAttribute('aria-label', `Select fix for ${f.found}`);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) selectedFindingIds.add(f.id);
+      else selectedFindingIds.delete(f.id);
+      updateSelectedButton(all);
+    });
+
+    const locSpan = document.createElement('span');
+    locSpan.className = 'issue-meta-text';
+    locSpan.textContent = `L${f.line}:C${f.column} • ${catLabel}`;
+    headLeft.append(checkbox, locSpan);
+
+    const badgeSpan = document.createElement('span');
+    badgeSpan.className = pillCls;
+    badgeSpan.textContent = pillText;
+    head.append(headLeft, badgeSpan);
+
+    const diffLine = document.createElement('div');
+    diffLine.className = 'diff-line';
+    const foundSpan = document.createElement('span');
+    foundSpan.className = 'found-text';
+    foundSpan.textContent = f.found;
+    const arrowSpan = document.createElement('span');
+    arrowSpan.style.cssText = 'color:#94a3b8;font-weight:700;';
+    arrowSpan.textContent = '→';
+    const chips = document.createElement('span');
+    chips.className = 'chips';
+
     for (const opt of getSuggestionOptions(f.suggestion)) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -444,14 +532,24 @@ function renderCheckerResults() {
       btn.textContent = opt;
       btn.addEventListener('click', () => {
         saveUndoSnapshot(chkInput.value);
-        chkInput.value = applyFix(chkInput.value, f, opt);
-        lastNanoFindings = [];
-        runCheckerAudit();
+        applySingleWorkbenchFix(f, opt);
       });
       chips.appendChild(btn);
     }
+    diffLine.append(foundSpan, arrowSpan, chips);
 
-    card.querySelector('[data-action="ignore"]').addEventListener('click', async () => {
+    const rationaleP = document.createElement('p');
+    rationaleP.className = 'rationale';
+    rationaleP.textContent = f.rationale;
+
+    const actions = document.createElement('div');
+    actions.className = 'card-actions';
+
+    const ignoreBtn = document.createElement('button');
+    ignoreBtn.type = 'button';
+    ignoreBtn.className = 'link-btn';
+    ignoreBtn.textContent = fmt(dict.btnIgnoreWord, { word: f.found });
+    ignoreBtn.addEventListener('click', async () => {
       if (!settings.ignoredTerms.includes(f.found)) {
         settings = await saveSettings({ ignoredTerms: [...settings.ignoredTerms, f.found] });
         renderDictionary();
@@ -459,24 +557,35 @@ function renderCheckerResults() {
       }
     });
 
-    card.querySelector('[data-action="dismiss"]').addEventListener('click', () => {
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'link-btn';
+    dismissBtn.textContent = dict.btnDismiss;
+    dismissBtn.addEventListener('click', () => {
       dismissedCheckerKeys.add(f.id);
       dismissedCheckerKeys.add(makeDismissKey(f));
       renderCheckerResults();
     });
 
-    card.querySelector('[data-action="report"]').addEventListener('click', () => {
+    const reportBtn = document.createElement('button');
+    reportBtn.type = 'button';
+    reportBtn.className = 'link-btn link-btn-report';
+    reportBtn.title = dict.btnReportFalsePositiveTitle;
+    reportBtn.textContent = dict.btnReportFalsePositive;
+    reportBtn.addEventListener('click', () => {
       const url = buildFalsePositiveIssueUrl({
         finding: f,
         text: chkInput.value,
         profile: chkProfile.value,
-        standard: chkStandard.value,
+        standard: 'official',
         register: settings?.register || 'auto',
         engineMode: chkEngineMode.value
       });
       openIssueUrl(url);
     });
 
+    actions.append(ignoreBtn, dismissBtn, reportBtn);
+    card.append(head, diffLine, rationaleP, actions);
     chkResults.appendChild(card);
   }
 }
@@ -522,7 +631,7 @@ async function runNanoCheckInWorkbench({ quietIfUnavailable = false } = {}) {
     const opts = {
       profile: chkProfile.value,
       register,
-      standard: chkStandard.value,
+      standard: 'official',
       uiLanguage: settings.uiLanguage,
       ignoredTerms: settings.ignoredTerms,
       disabledCategories: settings.disabledCategories
@@ -582,7 +691,7 @@ async function runNanoPolishInWorkbench() {
     const opts = {
       profile: chkProfile.value,
       register,
-      standard: chkStandard.value
+      standard: 'official'
     };
 
     let res;
@@ -618,44 +727,63 @@ function runLocalizer() {
   if (!src.trim()) {
     lastLocalizationResult = null;
     btnCopyAllLoc.hidden = true;
-    locCarveouts.innerHTML = '';
-    locOutputs.innerHTML = `<div class="empty-state">${escapeHtml(dict.locEmptyPrompt)}</div>`;
+    locCarveouts.replaceChildren();
+    locOutputs.replaceChildren(createEmptyState(dict.locEmptyPrompt));
     return;
   }
 
-  const res = localizeText(src, ALL_TARGET_PROFILES, locStandard.value, shards);
+  const res = localizeText(src, ALL_TARGET_PROFILES, 'official', shards);
   lastLocalizationResult = res;
   btnCopyAllLoc.hidden = false;
 
   if (res.preserved_carveouts.length > 0) {
-    const spans = res.preserved_carveouts
-      .map((c) => `「${escapeHtml(c.span)}」 (${escapeHtml(c.type)})`)
-      .join('、');
-    locCarveouts.innerHTML = `<div class="carveout-box"><strong>${escapeHtml(
-      dict.protectedCarveoutsLabel
-    )}</strong> ${spans}</div>`;
+    const box = document.createElement('div');
+    box.className = 'carveout-box';
+    const strong = document.createElement('strong');
+    strong.textContent = `${dict.protectedCarveoutsLabel} `;
+    const spansText = res.preserved_carveouts.map((c) => `「${c.span}」 (${c.type})`).join('、');
+    box.append(strong, document.createTextNode(spansText));
+    locCarveouts.replaceChildren(box);
   } else {
-    locCarveouts.innerHTML = '';
+    locCarveouts.replaceChildren();
   }
 
-  locOutputs.innerHTML = '';
+  locOutputs.replaceChildren();
   for (const [pid, text] of Object.entries(res.localizations)) {
     const card = document.createElement('div');
     card.className = 'locale-card';
     const label = dict.profiles?.[pid] || pid;
-    card.innerHTML = `
-      <div class="locale-head">
-        <span class="locale-tag">${escapeHtml(label)}</span>
-        <span class="locale-head-actions">
-          <button type="button" class="link-btn" data-action="report-l10n" title="${escapeHtml(
-            dict.btnReportL10nTitle
-          )}">${escapeHtml(dict.btnReportL10n)}</button>
-          <button type="button" class="btn" data-action="copy-loc" style="padding:2px 8px;font-size:11px;">${escapeHtml(dict.btnCopy)}</button>
-        </span>
-      </div>
-      <div class="locale-text" lang="${escapeHtml(pid)}">${escapeHtml(text)}</div>
-    `;
-    const copyBtn = card.querySelector('[data-action="copy-loc"]');
+
+    const head = document.createElement('div');
+    head.className = 'locale-head';
+    const tag = document.createElement('span');
+    tag.className = 'locale-tag';
+    tag.textContent = label;
+    const headActions = document.createElement('span');
+    headActions.className = 'locale-head-actions';
+
+    const reportBtn = document.createElement('button');
+    reportBtn.type = 'button';
+    reportBtn.className = 'link-btn';
+    reportBtn.title = dict.btnReportL10nTitle;
+    reportBtn.textContent = dict.btnReportL10n;
+    reportBtn.addEventListener('click', () => {
+      const url = buildL10nMistakeIssueUrl({
+        kind: 'localizer',
+        profile: pid,
+        standard: 'official',
+        sourceText: src,
+        localizedText: text,
+        carveouts: res.preserved_carveouts
+      });
+      openIssueUrl(url);
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn';
+    copyBtn.style.cssText = 'padding:2px 8px;font-size:11px;';
+    copyBtn.textContent = dict.btnCopy;
     copyBtn.addEventListener('click', async () => {
       if (!(await copyTextSafely(text))) return;
       copyBtn.textContent = dict.btnCopied;
@@ -663,17 +791,16 @@ function runLocalizer() {
         copyBtn.textContent = currentDict().btnCopy;
       }, 1200);
     });
-    card.querySelector('[data-action="report-l10n"]').addEventListener('click', () => {
-      const url = buildL10nMistakeIssueUrl({
-        kind: 'localizer',
-        profile: pid,
-        standard: locStandard.value,
-        sourceText: src,
-        localizedText: text,
-        carveouts: res.preserved_carveouts
-      });
-      openIssueUrl(url);
-    });
+
+    headActions.append(reportBtn, copyBtn);
+    head.append(tag, headActions);
+
+    const localeText = document.createElement('div');
+    localeText.className = 'locale-text';
+    localeText.setAttribute('lang', pid);
+    localeText.textContent = text;
+
+    card.append(head, localeText);
     locOutputs.appendChild(card);
   }
 }
@@ -681,36 +808,31 @@ function runLocalizer() {
 function runGlossarySearch() {
   const dict = currentDict();
   const q = glossQuery.value.trim();
-  const matches = lookupTerms(q, glossStandard.value, shards, { includeAllWhenEmpty: true });
+  const matches = lookupTerms(q, 'official', shards, { includeAllWhenEmpty: true });
 
   if (matches.length === 0) {
     glossSummary.textContent = '';
-    glossResults.innerHTML = `<div class="empty-state">${escapeHtml(
-      fmt(dict.glossNoMatchFmt, { q })
-    )}</div>`;
+    glossResults.replaceChildren(createEmptyState(fmt(dict.glossNoMatchFmt, { q })));
     return;
   }
 
   glossSummary.textContent = fmt(dict.glossShowingFmt, { n: matches.length });
-  glossResults.innerHTML = '';
+  glossResults.replaceChildren();
   for (const item of matches) {
     const card = document.createElement('div');
     card.className = 'card';
-    card.innerHTML = `
-      <div class="issue-head">
-        <strong>${escapeHtml(item.english)}</strong>
-        <span class="pill pill-advisory">${escapeHtml(item.category)}</span>
-      </div>
-      <div class="term-grid"></div>
-      ${item.notes ? `<p class="rationale" style="margin-top:6px;">${escapeHtml(item.notes)}</p>` : ''}
-      <div class="card-actions" style="margin-top:6px;">
-        <button type="button" class="link-btn link-btn-report" data-action="report-gloss" title="${escapeHtml(
-          dict.btnReportL10nTitle
-        )}">${escapeHtml(dict.btnReportL10n)}</button>
-      </div>
-    `;
 
-    const grid = card.querySelector('.term-grid');
+    const head = document.createElement('div');
+    head.className = 'issue-head';
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = item.english;
+    const catEl = document.createElement('span');
+    catEl.className = 'pill pill-advisory';
+    catEl.textContent = item.category;
+    head.append(titleEl, catEl);
+
+    const grid = document.createElement('div');
+    grid.className = 'term-grid';
     for (const [pid, val] of Object.entries(item.translations)) {
       const profSpan = document.createElement('span');
       profSpan.className = 'term-prof';
@@ -733,14 +855,33 @@ function runGlossarySearch() {
       grid.append(profSpan, valBtn);
     }
 
-    card.querySelector('[data-action="report-gloss"]').addEventListener('click', () => {
+    card.append(head, grid);
+    if (item.notes) {
+      const notesP = document.createElement('p');
+      notesP.className = 'rationale';
+      notesP.style.marginTop = '6px';
+      notesP.textContent = item.notes;
+      card.appendChild(notesP);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'card-actions';
+    actions.style.marginTop = '6px';
+    const reportBtn = document.createElement('button');
+    reportBtn.type = 'button';
+    reportBtn.className = 'link-btn link-btn-report';
+    reportBtn.title = dict.btnReportL10nTitle;
+    reportBtn.textContent = dict.btnReportL10n;
+    reportBtn.addEventListener('click', () => {
       const url = buildL10nMistakeIssueUrl({
         kind: 'glossary',
-        standard: glossStandard.value,
+        standard: 'official',
         glossaryItem: item
       });
       openIssueUrl(url);
     });
+    actions.appendChild(reportBtn);
+    card.appendChild(actions);
 
     glossResults.appendChild(card);
   }
@@ -752,21 +893,29 @@ function renderDictionary() {
   btnDictClear.hidden = terms.length === 0;
 
   if (terms.length === 0) {
-    dictList.innerHTML = `<div class="empty-state" style="width:100%;">${escapeHtml(dict.dictEmpty)}</div>`;
+    const empty = createEmptyState(dict.dictEmpty);
+    empty.style.width = '100%';
+    dictList.replaceChildren(empty);
     return;
   }
-  dictList.innerHTML = '';
+  dictList.replaceChildren();
   for (const term of terms) {
     const chip = document.createElement('span');
     chip.className = 'word-chip';
-    chip.innerHTML = `<span>${escapeHtml(term)}</span><button type="button" aria-label="Remove ${escapeHtml(term)}">×</button>`;
-    chip.querySelector('button').addEventListener('click', async () => {
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = term;
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.setAttribute('aria-label', `Remove ${term}`);
+    rmBtn.textContent = '×';
+    rmBtn.addEventListener('click', async () => {
       settings = await saveSettings({
         ignoredTerms: settings.ignoredTerms.filter((t) => t !== term)
       });
       renderDictionary();
       runCheckerAudit();
     });
+    chip.append(labelSpan, rmBtn);
     dictList.appendChild(chip);
   }
 }
@@ -809,13 +958,13 @@ async function addIgnoredWord() {
 function loadCheckerPreset(presetKey = 'hk') {
   const preset = SAMPLE_PRESETS[presetKey] || SAMPLE_PRESETS.hk;
   chkProfile.value = preset.profile;
-  chkStandard.value = preset.standard;
   chkInput.lang = preset.profile;
   chkInput.value = preset.text;
   abortWorkbenchNano();
   lastNanoFindings = [];
   lastNanoCheckedInput = null;
   dismissedCheckerKeys.clear();
+  selectedFindingIds.clear();
   clearUndoSnapshot();
   runCheckerAudit();
   scheduleWorkbenchNanoAutoCheck();
@@ -827,10 +976,8 @@ async function init() {
 
   applyUiLocalization();
   chkProfile.value = settings.profile;
-  chkStandard.value = settings.standard;
   chkEngineMode.value = resolveEngineMode(settings);
   chkInput.lang = settings.profile;
-  locStandard.value = settings.standard;
 
   // Support URL hash deep-link (e.g. sidepanel.html#guide)
   if (location.hash) {
@@ -856,6 +1003,7 @@ async function init() {
     abortWorkbenchNano();
     lastNanoFindings = [];
     lastNanoCheckedInput = null;
+    selectedFindingIds.clear();
     runCheckerAudit();
     scheduleWorkbenchNanoAutoCheck();
   });
@@ -865,15 +1013,8 @@ async function init() {
     lastNanoFindings = [];
     lastNanoCheckedInput = null;
     dismissedCheckerKeys.clear();
+    selectedFindingIds.clear();
     settings = await saveSettings({ profile: chkProfile.value });
-    runCheckerAudit();
-  });
-
-  chkStandard.addEventListener('change', async () => {
-    lastNanoFindings = [];
-    lastNanoCheckedInput = null;
-    dismissedCheckerKeys.clear();
-    settings = await saveSettings({ standard: chkStandard.value });
     runCheckerAudit();
   });
 
@@ -883,20 +1024,38 @@ async function init() {
       lastNanoCheckedInput = null;
       chkNanoStatus.textContent = '';
     }
+    selectedFindingIds.clear();
     settings = await saveSettings({ engineMode: chkEngineMode.value });
     runCheckerAudit();
   });
 
+  if (btnFixSelected) {
+    btnFixSelected.addEventListener('click', applySelectedWorkbenchFixes);
+  }
+
   btnFixAll.addEventListener('click', () => {
+    const savedInputScroll = chkInput.scrollTop;
     const eligible = lastRuleFindings.filter(
-      (f) => !dismissedCheckerKeys.has(f.id) && !dismissedCheckerKeys.has(makeDismissKey(f))
+      (f) =>
+        f.confidence === 'CERTAIN' &&
+        !dismissedCheckerKeys.has(f.id) &&
+        !dismissedCheckerKeys.has(makeDismissKey(f))
     );
-    const { text, appliedCount } = applyAllFixes(chkInput.value, eligible, { certainOnly: true });
+    let workingText = chkInput.value;
+    let nextNano = lastNanoFindings;
+    const { text: updated, appliedCount, appliedEdits } = applySelectedFixes(workingText, eligible);
     if (appliedCount > 0) {
-      saveUndoSnapshot(chkInput.value);
-      chkInput.value = text;
-      lastNanoFindings = [];
-      runCheckerAudit();
+      saveUndoSnapshot(workingText);
+      for (const edit of appliedEdits) {
+        const afterStep = workingText.slice(0, edit.start) + edit.replacement + workingText.slice(edit.end);
+        nextNano = adjustFindingsAfterEdit(nextNano, edit.start, edit.end, edit.replacement, afterStep);
+        workingText = afterStep;
+      }
+      chkInput.value = updated;
+      chkInput.scrollTop = savedInputScroll;
+      lastNanoFindings = nextNano;
+      selectedFindingIds.clear();
+      runCheckerAudit({ preserveScroll: true });
     }
   });
 
@@ -936,6 +1095,7 @@ async function init() {
     chkNanoStatus.textContent = '';
     lastNanoFindings = [];
     dismissedCheckerKeys.clear();
+    selectedFindingIds.clear();
     runCheckerAudit();
   });
 
@@ -945,7 +1105,6 @@ async function init() {
     runLocalizer();
   });
   btnRunLocalize.addEventListener('click', runLocalizer);
-  locStandard.addEventListener('change', runLocalizer);
 
   btnCopyAllLoc.addEventListener('click', async () => {
     if (!lastLocalizationResult) return;
@@ -960,7 +1119,6 @@ async function init() {
   });
 
   glossQuery.addEventListener('input', runGlossarySearch);
-  glossStandard.addEventListener('change', runGlossarySearch);
   document.querySelectorAll('[data-quick-term]').forEach((btn) => {
     btn.addEventListener('click', () => {
       glossQuery.value = btn.dataset.quickTerm;
@@ -1036,12 +1194,6 @@ async function init() {
         chkProfile.value = nextVal.profile;
         chkInput.lang = nextVal.profile;
         lastNanoFindings = [];
-      }
-      if (!oldVal || oldVal.standard !== nextVal.standard) {
-        chkStandard.value = nextVal.standard;
-        locStandard.value = nextVal.standard;
-        lastNanoFindings = [];
-        lastNanoCheckedInput = null;
       }
       const prevMode = oldVal ? resolveEngineMode(oldVal) : null;
       const nextMode = resolveEngineMode(nextVal);

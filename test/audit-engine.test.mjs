@@ -42,44 +42,62 @@ test('resolveProfile resolves canonical profiles and legacy aliases', () => {
   assert.equal(resolveProfile('zh_my', shards), 'zh-Hans-MY');
 });
 
-test('Cantonese UI vs Official standard matches skill parity', () => {
+test('Cantonese defaults to Official LSHK 正字 standard while retaining low-level UI option', () => {
   const sample = '歡迎俾啲意見我哋，唔該哂！載入中……';
 
-  // UI standard: 俾 and 哂 accepted; …… flagged as ELLIPSIS_STYLE_UI
-  const uiFindings = auditText(sample, { profile: 'yue-Hant-HK', standard: 'ui' }, shards);
-  const uiCertainIds = new Set(uiFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => f.rule_id));
-  assert.deepEqual(uiCertainIds, new Set(['ELLIPSIS_STYLE_UI']));
-
-  // Official standard: 俾 -> 畀 and 哂 -> 晒 flagged; …… accepted
-  const offFindings = auditText(sample, { profile: 'yue-Hant-HK', standard: 'official' }, shards);
+  // Default (official): 俾 -> 畀 and 哂 -> 晒 flagged as CERTAIN; …… accepted
+  const defaultFindings = auditText(sample, { profile: 'yue-Hant-HK' }, shards);
   const offMap = Object.fromEntries(
-    offFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+    defaultFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
   );
   assert.equal(offMap['俾'], '畀');
   assert.equal(offMap['哂'], '晒');
   assert.equal(offMap['……'], undefined);
+
+  // Explicit low-level UI mode remains supported for engine callers
+  const uiFindings = auditText(sample, { profile: 'yue-Hant-HK', standard: 'ui' }, shards);
+  const uiCertainIds = new Set(uiFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => f.rule_id));
+  assert.deepEqual(uiCertainIds, new Set(['ELLIPSIS_STYLE_UI']));
 });
 
-test('HK educational/official vs UI standard matches skill parity', () => {
-  const sample = '請在系統帳戶群組完成身份驗證，載入中…';
+test('HK official mode flags core EDB forms as CERTAIN while softening archaic textbook glyphs (群/衛/麵) to advisories', () => {
+  const sample = '請在系統帳戶群組完成身份驗證，注意個人衛生及購買麵包，並檢查這裡的溫度與書檯，載入中…';
 
-  const offFindings = auditText(sample, { profile: 'zh-Hant-HK', standard: 'educational' }, shards);
-  const offMap = Object.fromEntries(
-    offFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+  const findings = auditText(sample, { profile: 'zh-Hant-HK' }, shards);
+  const certainMap = Object.fromEntries(
+    findings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
   );
-  assert.equal(offMap['帳戶'], '賬戶');
-  assert.equal(offMap['群'], '羣');
-  assert.equal(offMap['身份'], '身分');
-  assert.equal(offMap['…'], '……');
+  const advisoryMap = Object.fromEntries(
+    findings.filter((f) => f.confidence === 'CONTEXT_DEPENDENT').map((f) => [f.found, f.suggestion])
+  );
 
-  const uiFindings = auditText(sample, { profile: 'zh-Hant-HK', standard: 'ui' }, shards);
-  const uiCertain = uiFindings.filter((f) => f.confidence === 'CERTAIN');
-  assert.equal(uiCertain.length, 0);
+  // Core HK EDB word forms & regional HK vs TW glyphs remain CERTAIN
+  assert.equal(certainMap['帳戶'], '賬戶');
+  assert.equal(certainMap['身份'], '身分');
+  assert.equal(certainMap['裡'], '裏');
+  assert.equal(certainMap['溫'], '温');
+  assert.equal(certainMap['檯'], '枱');
+  assert.equal(certainMap['…'], '……');
+
+  // Archaic textbook-only HK EDB glyph variants are gentle advisories, NOT certain errors
+  assert.equal(certainMap['群'], undefined);
+  assert.equal(certainMap['衛'], undefined);
+  assert.equal(certainMap['麵'], undefined);
+  assert.equal(advisoryMap['群'], '羣');
+  assert.equal(advisoryMap['衛'], '衞');
+  assert.equal(advisoryMap['麵'], '麪');
+
+  // Fix All (certainOnly: true) fixes all certain errors while preserving everyday 群組 / 衛生 / 麵包
+  const { text: fixed } = applyAllFixes(sample, findings, { certainOnly: true });
+  assert.equal(
+    fixed,
+    '請在系統賬戶群組完成身分驗證，注意個人衛生及購買麵包，並檢查這裏的温度與書枱，載入中……'
+  );
 });
 
 test('HK statutory Hong Kong Identity Card carve-out preserved', () => {
   const sample = '請出示香港身份證以核實身分。';
-  const findings = auditText(sample, { profile: 'zh-Hant-HK', standard: 'official' }, shards);
+  const findings = auditText(sample, { profile: 'zh-Hant-HK' }, shards);
   assert.equal(findings.filter((f) => f.confidence === 'CERTAIN').length, 0);
 });
 
@@ -192,6 +210,16 @@ test('localizeText preserves named entities, streets, 《titles》, and culinary
   assert.ok(!cn.includes('悉尼'));
 
   assert.ok(sg.includes('个人资料'));
+
+  const hkVsTw = localizeText(
+    '請在帳戶群組完成身份驗證…',
+    ['zh-Hant-HK', 'zh-Hant-TW'],
+    undefined,
+    shards
+  );
+  assert.equal(hkVsTw.standard, 'official');
+  assert.equal(hkVsTw.localizations['zh-Hant-HK'], '請在賬戶群組完成身分驗證……');
+  assert.equal(hkVsTw.localizations['zh-Hant-TW'], '請在帳戶群組完成身分驗證……');
 });
 
 test('lookupTerms returns accurate statutory, org, toponym, and lexicon entries', () => {
@@ -374,3 +402,70 @@ test('expanded 2100+ 1-to-1 script table converts 親臨/品嚐/豐富/學習 ac
   );
 });
 
+test('resolveProfile rejects Object.prototype property names (constructor, toString, __proto__)', () => {
+  for (const protoKey of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) {
+    assert.throws(() => resolveProfile(protoKey, shards), /Unknown BCP-47 profile/);
+  }
+});
+
+test('localizeText safely preserves $ replacement patterns ($&, $\', $`, $$, %1$s) and literal sentinel strings', () => {
+  const tricky =
+    '請打開 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 檢查 %1$s 及 __ZH_CARVEOUT_0__ 的軟體設定';
+  const res = localizeText(tricky, ['zh-Hant-HK', 'zh-Hans-CN'], 'official', shards);
+  assert.equal(
+    res.localizations['zh-Hant-HK'],
+    '請打開 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 檢查 %1$s 及 __ZH_CARVEOUT_0__ 的軟件設定'
+  );
+  assert.equal(
+    res.localizations['zh-Hans-CN'],
+    '请打开 https://example.com/?a=1$&b=$\'&c=$`&d=$$ 检查 %1$s 及 __ZH_CARVEOUT_0__ 的软件设置'
+  );
+});
+
+test('Synced 1-to-many traps, modern tech lexicon, and MIXED_CJK_BRACKETS match skill parity', () => {
+  const twSample = '我們采用新算法開發游戲，剩余時間請放松並檢查時鍾與折疊介面。';
+  const twFindings = auditText(twSample, { profile: 'zh-Hant-TW', standard: 'official' }, shards);
+  const twCertain = Object.fromEntries(
+    twFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+  );
+  assert.equal(twCertain['采用'], '採用');
+  assert.equal(twCertain['算法'], '演算法');
+  assert.equal(twCertain['游戲'], '遊戲');
+  assert.equal(twCertain['剩余'], '剩餘');
+  assert.equal(twCertain['放松'], '放鬆');
+  assert.equal(twCertain['時鍾'], '時鐘');
+  assert.equal(twCertain['折疊'], '摺疊');
+
+  const hkSample = '這個擴展程序使用人工智慧和雲存儲，請檢查(備註）並確認「設定】。';
+  const hkFindings = auditText(hkSample, { profile: 'zh-Hant-HK', standard: 'official' }, shards);
+  const hkCertain = Object.fromEntries(
+    hkFindings.filter((f) => f.confidence === 'CERTAIN').map((f) => [f.found, f.suggestion])
+  );
+  const hkAdvisoryRules = new Set(
+    hkFindings.filter((f) => f.confidence === 'CONTEXT_DEPENDENT').map((f) => f.rule_id)
+  );
+  assert.equal(hkCertain['擴展程序'], '擴充功能');
+  assert.equal(hkCertain['人工智慧'], '人工智能');
+  assert.equal(hkCertain['雲存儲'], '雲端儲存');
+  assert.ok(hkAdvisoryRules.has('MIXED_CJK_BRACKETS'));
+});
+
+test('adjustFindingsAfterEdit shifts remaining findings and applySelectedFixes applies chosen subset', async () => {
+  const { adjustFindingsAfterEdit, applySelectedFixes } = await import('../core/zh-audit-engine.js');
+  const text = '第一句有游戲，第二句有剩余，第三句有放松。';
+  const findings = auditText(text, { profile: 'zh-Hant-TW', standard: 'official' }, shards);
+  assert.equal(findings.length, 3);
+
+  // Apply only the first fix ('游戲' -> '遊戲') and verify remaining two shift accurately without being wiped
+  const first = findings[0];
+  const afterFirst = text.slice(0, first.start) + first.suggestion + text.slice(first.end);
+  const shifted = adjustFindingsAfterEdit(findings, first.start, first.end, first.suggestion, afterFirst);
+  assert.equal(shifted.length, 2);
+  assert.equal(afterFirst.slice(shifted[0].start, shifted[0].end), '剩余');
+  assert.equal(afterFirst.slice(shifted[1].start, shifted[1].end), '放松');
+
+  // Apply only a selected subset (1st and 3rd, skipping 2nd)
+  const { text: selectedOut, appliedCount } = applySelectedFixes(text, [findings[0], findings[2]]);
+  assert.equal(appliedCount, 2);
+  assert.equal(selectedOut, '第一句有遊戲，第二句有剩余，第三句有放鬆。');
+});

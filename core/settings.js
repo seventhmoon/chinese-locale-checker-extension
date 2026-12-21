@@ -8,25 +8,25 @@ export const SUPPORTED_PROFILES = [
     id: 'zh-Hant-HK',
     label: '香港繁體 (zh-Hant-HK)',
     shortLabel: 'HK 繁體',
-    description: 'Hong Kong Standard Written Chinese (HK EDB / UI)'
+    description: 'Hong Kong Standard Written Chinese (HK EDB)'
   },
   {
     id: 'yue-Hant-HK',
     label: '香港粵文 (yue-Hant-HK)',
     shortLabel: 'HK 粵文',
-    description: 'Hong Kong Written Cantonese (LSHK / UI)'
+    description: 'Hong Kong Written Cantonese (LSHK 粵文正字)'
   },
   {
     id: 'zh-Hant-MO',
     label: '澳門繁體 (zh-Hant-MO)',
     shortLabel: 'MO 繁體',
-    description: 'Macau Standard Written Chinese (HK EDB / UI)'
+    description: 'Macau Standard Written Chinese (HK EDB)'
   },
   {
     id: 'zh-Hant-TW',
     label: '台灣繁體 (zh-Hant-TW)',
     shortLabel: 'TW 繁體',
-    description: 'Taiwan Traditional Chinese (TW MoE / UI)'
+    description: 'Taiwan Traditional Chinese (TW MoE)'
   },
   {
     id: 'zh-Hans-CN',
@@ -70,7 +70,6 @@ export const DEFAULT_SETTINGS = {
   enabled: true,
   uiLanguage: 'auto', // 'auto' | 'en' | 'zh-Hant-HK' | 'zh-Hant-TW' | 'zh-Hans'
   profile: 'zh-Hant-HK',
-  standard: 'ui', // 'ui' (commercial) | 'official' (educational)
   register: 'auto', // 'auto' | 'formal_swc' | 'colloquial_yue'
   engineMode: 'nano_only', // 'nano_only' (default) | 'hybrid' (Rules + Nano) | 'rules' (Rules Only)
   useGeminiNano: true, // Synced boolean for backward compatibility (engineMode !== 'rules')
@@ -82,8 +81,15 @@ export const DEFAULT_SETTINGS = {
   ignoredTerms: []
 };
 
+const VALID_PROFILES = new Set(SUPPORTED_PROFILES.map((p) => p.id));
+const VALID_REGISTERS = new Set(['auto', 'formal_swc', 'colloquial_yue']);
+const VALID_UI_LANGUAGES = new Set(['auto', 'en', 'zh-Hant-HK', 'zh-Hant-TW', 'zh-Hans']);
+const VALID_ENGINE_MODES = new Set(ENGINE_MODES);
+const VALID_NANO_MODES = new Set(['auto', 'manual']);
+const VALID_CATEGORIES = new Set(RULE_CATEGORIES.map((c) => c.id));
+
 export function resolveEngineMode(obj = {}) {
-  if (ENGINE_MODES.includes(obj?.engineMode)) {
+  if (VALID_ENGINE_MODES.has(obj?.engineMode)) {
     return obj.engineMode;
   }
   if (typeof obj?.useGeminiNano === 'boolean') {
@@ -100,16 +106,55 @@ export function usesNanoEngine(settings = {}) {
   return resolveEngineMode(settings) !== 'rules';
 }
 
+function sanitizeStringList(arr, maxItems = 500, maxLen = 128) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed && trimmed.length <= maxLen) {
+        out.push(trimmed);
+        if (out.length >= maxItems) break;
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
+const HOSTNAME_RE = /^[a-z0-9.-]+$/;
+
+function sanitizeHostList(arr, maxItems = 500) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const normalized = item.trim().toLowerCase();
+      if (normalized && normalized.length <= 253 && HOSTNAME_RE.test(normalized)) {
+        out.push(normalized);
+        if (out.length >= maxItems) break;
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
 export function mergeSettings(stored = {}) {
-  const engineMode = resolveEngineMode(stored);
+  const s = stored && typeof stored === 'object' ? stored : {};
+  const engineMode = resolveEngineMode(s);
   return {
-    ...DEFAULT_SETTINGS,
-    ...stored,
+    enabled: typeof s.enabled === 'boolean' ? s.enabled : DEFAULT_SETTINGS.enabled,
+    uiLanguage: VALID_UI_LANGUAGES.has(s.uiLanguage) ? s.uiLanguage : DEFAULT_SETTINGS.uiLanguage,
+    profile: VALID_PROFILES.has(s.profile) ? s.profile : DEFAULT_SETTINGS.profile,
+    register: VALID_REGISTERS.has(s.register) ? s.register : DEFAULT_SETTINGS.register,
     engineMode,
     useGeminiNano: engineMode !== 'rules',
-    disabledCategories: Array.isArray(stored.disabledCategories) ? stored.disabledCategories : [],
-    disabledHosts: Array.isArray(stored.disabledHosts) ? stored.disabledHosts : [],
-    ignoredTerms: Array.isArray(stored.ignoredTerms) ? stored.ignoredTerms : []
+    nanoTriggerMode: VALID_NANO_MODES.has(s.nanoTriggerMode) ? s.nanoTriggerMode : DEFAULT_SETTINGS.nanoTriggerMode,
+    showAdvisories: typeof s.showAdvisories === 'boolean' ? s.showAdvisories : DEFAULT_SETTINGS.showAdvisories,
+    showInlineUnderlines:
+      typeof s.showInlineUnderlines === 'boolean' ? s.showInlineUnderlines : DEFAULT_SETTINGS.showInlineUnderlines,
+    disabledCategories: sanitizeStringList(s.disabledCategories, 50, 64).filter((c) => VALID_CATEGORIES.has(c)),
+    disabledHosts: sanitizeHostList(s.disabledHosts, 500),
+    ignoredTerms: sanitizeStringList(s.ignoredTerms, 1000, 64)
   };
 }
 
@@ -123,17 +168,24 @@ export async function loadSettings() {
   return mergeSettings(res[SETTINGS_STORAGE_KEY] || res.zhorthoSettings || {});
 }
 
-export async function saveSettings(partial = {}) {
-  const current = await loadSettings();
-  const normalizedPartial = { ...partial };
-  if (normalizedPartial.engineMode !== undefined && ENGINE_MODES.includes(normalizedPartial.engineMode)) {
-    normalizedPartial.useGeminiNano = normalizedPartial.engineMode !== 'rules';
-  } else if (normalizedPartial.useGeminiNano !== undefined && normalizedPartial.engineMode === undefined) {
-    normalizedPartial.engineMode = normalizedPartial.useGeminiNano ? 'hybrid' : 'rules';
-  }
-  const next = mergeSettings({ ...current, ...normalizedPartial });
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
-  }
-  return next;
+let saveQueue = Promise.resolve();
+
+export function saveSettings(partial) {
+  const run = async () => {
+    const current = await loadSettings();
+    const safePartial = partial && typeof partial === 'object' ? { ...partial } : {};
+    if (safePartial.engineMode !== undefined && VALID_ENGINE_MODES.has(safePartial.engineMode)) {
+      safePartial.useGeminiNano = safePartial.engineMode !== 'rules';
+    } else if (safePartial.useGeminiNano !== undefined && safePartial.engineMode === undefined) {
+      safePartial.engineMode = safePartial.useGeminiNano ? 'hybrid' : 'rules';
+    }
+    const next = mergeSettings({ ...current, ...safePartial });
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+    }
+    return next;
+  };
+  const task = saveQueue.then(run, run);
+  saveQueue = task.catch(() => {});
+  return task;
 }

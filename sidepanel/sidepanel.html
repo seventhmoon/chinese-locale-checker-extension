@@ -29,12 +29,8 @@
     <!-- TAB 1: CHECKER PLAYGROUND -->
     <div id="tab-checker" role="tabpanel" aria-labelledby="tab-btn-checker" class="tab-panel active">
       <div class="panel-inner">
-        <div class="controls-grid controls-grid-3">
+        <div class="controls-grid">
           <select id="chk-profile" aria-label="Target Profile"></select>
-          <select id="chk-standard" aria-label="Normative Standard">
-            <option value="ui" id="opt-chk-ui">UI / Commercial</option>
-            <option value="official" id="opt-chk-official">Official / EDB / MoE</option>
-          </select>
           <select id="chk-engine-mode" aria-label="Checking Engine">
             <option value="nano_only" id="opt-chk-eng-nano">Nano Only</option>
             <option value="hybrid" id="opt-chk-eng-hybrid">Rules + Nano</option>
@@ -44,7 +40,7 @@
 
         <div class="sample-bar">
           <select id="select-sample-preset" aria-label="Sample preset">
-            <option value="hk" id="opt-sample-hk">Sample: HK Commercial vs Official</option>
+            <option value="hk" id="opt-sample-hk">Sample: HK Traditional</option>
             <option value="yue" id="opt-sample-yue">Sample: Written Cantonese (粵文)</option>
             <option value="tw" id="opt-sample-tw">Sample: Taiwan Traditional</option>
             <option value="cn" id="opt-sample-cn">Sample: Mainland Simplified</option>
@@ -55,6 +51,7 @@
         <textarea id="chk-input" lang="zh-Hant-HK" aria-label="Text to check" placeholder="Paste or type Chinese / Cantonese text to audit locally…"></textarea>
 
         <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="btn-fix-selected" hidden>Fix Selected</button>
           <button type="button" class="btn btn-primary" id="btn-fix-all" disabled>Fix All Certain</button>
           <button type="button" class="btn btn-nano" id="btn-nano-check">✦ Gemini Nano Check</button>
           <button type="button" class="btn" id="btn-nano-polish">✦ Nano Polish</button>
@@ -76,10 +73,7 @@
     <div id="tab-localizer" role="tabpanel" aria-labelledby="tab-btn-localizer" class="tab-panel" hidden="until-found">
       <div class="panel-inner">
         <div class="controls-grid">
-          <select id="loc-standard" aria-label="Localization Standard">
-            <option value="ui" id="opt-loc-ui">UI / Commercial</option>
-            <option value="official" id="opt-loc-official">Official / EDB / MoE</option>
-          </select>
+          <span style="font-size:12px;font-weight:700;color:#475569;align-self:center;">HK • MO • TW • CN • SG • MY</span>
           <button type="button" class="btn" id="btn-loc-sample">Load Carve-Out Sample</button>
         </div>
 
@@ -98,12 +92,8 @@
     <!-- TAB 3: OFFLINE GLOSSARY & STATUTORY TERM LOOKUP -->
     <div id="tab-glossary" role="tabpanel" aria-labelledby="tab-btn-glossary" class="tab-panel" hidden="until-found">
       <div class="panel-inner">
-        <div class="controls-grid">
+        <div>
           <input type="text" id="gloss-query" aria-label="Search glossary" placeholder="Filter terms (e.g. Privacy Policy, ASEAN, software)…" />
-          <select id="gloss-standard" aria-label="Glossary Standard">
-            <option value="official" id="opt-gloss-official">Official / EDB / MoE</option>
-            <option value="ui" id="opt-gloss-ui">UI / Commercial</option>
-          </select>
         </div>
 
         <div class="btn-row">

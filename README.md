@@ -28,18 +28,18 @@ Powered by **on-device Chrome Gemini Nano AI** (`LanguageModel`) and the determi
 Click into any standard text box or rich-text editor (Gmail, Notion, GitHub, Reddit, X, Threads, LinkedIn, web forums) and type Chinese or Cantonese:
 
 - **Solid Red Underline** — Certain deterministic error (Japanese Kanji bleed, Simplified-to-Traditional 1-to-many trap, typo, or cross-region vocabulary mismatch).
-- **Dashed Amber Underline** — Context-dependent advisory (quote style, `你`/`您` formality mixing, or commercial vs. official glyph guidance).
+- **Dashed Amber Underline** — Context-dependent advisory (quote style, `你`/`您` formality mixing, or archaic HK textbook glyph advisories such as `群→羣`, `衛→衞`, `麵→麪`).
 - **Dotted Violet Underline** — On-device Gemini Nano contextual grammar, homophone (`在`/`再`, `的`/`得`/`地`), or natural phrasing suggestion.
 
 **Actions inside any text box:**
 - **Hover or click any underline** to apply a 1-click replacement, **Ignore** the word permanently, **Dismiss** the finding, or **Report** a false positive.
-- **Click the floating corner `正` pill** to view all findings, switch your regional profile / normative standard / engine mode on the fly, run **Fix All**, trigger **✦ Gemini Nano**, or jump to **Workbench ↗**.
+- **Click the floating corner `正` pill** to view all findings, switch your regional profile / engine mode on the fly, run **Fix Selected** or **Fix All**, trigger **✦ Gemini Nano**, or jump to **Workbench ↗**.
 - **IME-safe:** Checking automatically pauses during active Cangjie, Quick, Pinyin, Zhuyin, or Jyutping composition (`compositionstart` / `compositionend`).
 
 ### 2. Right-Click Menu & Side Panel Workbench
 Highlight text on any webpage → right-click → **Check Chinese / Cantonese with Corrector Ai** (or click **Open Workbench** in the toolbar popup) to access five built-in tools:
 
-1. **Checker** — Paste or load regional sample presets, run 1-click **Fix All Certain**, **Undo**, **✦ Gemini Nano Check**, and **✦ Nano Polish** (supports long documents via automatic chunking).
+1. **Checker** — Paste or load regional sample presets, run 1-click **Fix Selected**, **Fix All Certain**, **Undo**, **✦ Gemini Nano Check**, and **✦ Nano Polish** (supports long documents via automatic chunking).
 2. **Localizer** — Convert copy across all **7 regional profiles** simultaneously (HK, HK Cantonese, MO, TW, CN, SG, MY) while preserving proper nouns, street names, agencies, `《titles》`, and culinary homographs, with 1-click **Copy All (Markdown)**.
 3. **Glossary** — Browse or search bundled official statutory, organization, toponym, and software terms offline (including cross-region lookup such as `內存`, `緩存`, `默認`, `Privacy Policy`, `ASEAN`, `taxi`) with click-to-copy.
 4. **Ignored** — Manage your personal locally stored ignored words.
@@ -72,22 +72,22 @@ Chrome's built-in Prompt API (`LanguageModel`) runs Gemini Nano locally on **Chr
 
 ---
 
-## 7 Regional Profiles & Normative Standards
+## 7 Regional Profiles & Official Orthography Standards
 
-Unlike binary Simplified/Traditional converters, Corrector Ai checks four orthogonal axes: **Regional Profile**, **Normative Standard (`UI / Commercial` vs `Official / Educational`)**, **Written Register (`書面語` vs `粵文`)**, and **Script (`Hant` vs `Hans`)**.
+Corrector Ai enforces official regional authorities with smart amber advisories for archaic textbook-only HK variants (`群 → 羣`, `衛 → 衞`, `麵 → 麪`) so 1-click **Fix All** never overwrites everyday words like `群組`, `衛生`, or `麵包`.
 
-| Profile | Region / Variety | UI / Commercial Examples | Official / Educational Examples |
-| :--- | :--- | :--- | :--- |
-| `zh-Hant-HK` | Hong Kong Traditional (書面語) | `帳戶`, `群組`, `身份驗證`, `軟件`, `記憶體`, `私隱政策`, `…` | HK EDB: `賬戶`, `羣組`, `身分驗證`, `着` vs `著`, `裏`, `温`, `衞`, `麪`, `……` |
-| `yue-Hant-HK` | Hong Kong Written Cantonese (粵文) | Conventional `俾`, `哂`, `試吓`, `宜家`, `軟件`, `…` | LSHK 正字: `畀`, `晒`, `試下`, `而家`, `噉樣`, `瞓覺`, `返工`, `撳掣`, `𠝹刀`, `……` |
-| `zh-Hant-MO` | Macau Traditional (書面語) | `帳戶`, `群組`, `軟件`, `私隱政策`, `著作權`, `…` | HK EDB glyphs, Macau statutory `著作權`, `……` |
-| `zh-Hant-TW` | Taiwan Traditional (書面語) | `帳戶`, `身分`, `軟體`, `記憶體`, `隱私權政策`, `裡`, `溫`, `…` | TW MoE: noun `計畫`, `澈底` advisory, `著`, `東協`, `沙烏地阿拉伯`, `……` |
-| `zh-Hans-CN` | Mainland China Simplified | `默认`, `设置`, `软件`, `内存`, `隐私政策`, `个人信息`, `…` | PRC TGH / W3C `clreq`: `……`, curly quotes `“…”`, `东盟`, `沙特阿拉伯` |
-| `zh-Hans-SG` | Singapore Simplified (华语) | `软件`, `内存`, `隐私政策`, `个人资料`, `德士`, `…` | `亚细安` (ASEAN), `个人资料`, `……`, curly quotes `“…”` |
-| `zh-Hans-MY` | Malaysia Simplified (华语) | `软件`, `内存`, `隐私政策`, `个人资料`, `德士`, `…` | `东协` / `东盟`, `沙地阿拉伯`, `纽西兰`, `……` |
+| Profile | Region / Variety | Key Official / Regional Rules |
+| :--- | :--- | :--- |
+| `zh-Hant-HK` | Hong Kong Traditional (書面語) | HK EDB: `賬戶`, `身分驗證`, `裏`, `温`, `枱`, `着` vs `著`, `……`; amber advisory for `群`/`衛`/`麵` |
+| `yue-Hant-HK` | Hong Kong Written Cantonese (粵文) | LSHK 正字: `畀`, `晒`, `試下`, `而家`, `噉樣`, `瞓覺`, `返工`, `撳掣`, `𠝹刀`, `……` |
+| `zh-Hant-MO` | Macau Traditional (書面語) | HK EDB glyphs, Macau statutory `著作權`, `……` |
+| `zh-Hant-TW` | Taiwan Traditional (書面語) | TW MoE: noun `計畫`, `澈底` advisory, `帳戶`, `裡`, `溫`, `檯`, `著`, `東協`, `沙烏地阿拉伯`, `……` |
+| `zh-Hans-CN` | Mainland China Simplified | PRC TGH / W3C `clreq`: `默认`, `设置`, `软件`, `内存`, `隐私政策`, `个人信息`, `……`, `“…”`, `东盟`, `沙特阿拉伯` |
+| `zh-Hans-SG` | Singapore Simplified (华语) | `软件`, `内存`, `隐私政策`, `个人资料`, `德士`, `亚细安`, `……`, `“…”` |
+| `zh-Hans-MY` | Malaysia Simplified (华语) | `软件`, `内存`, `隐私政策`, `个人资料`, `德士`, `东协` / `东盟`, `沙地阿拉伯`, `纽西兰`, `……` |
 
 ### Key Offline Checks & Protected Carve-Outs
-- **Checks:** Japanese Kanji / Shinjitai / Kokuji bleed (`値`/`歩`/`黒`/`税込`/`読込`/`注文確認`/`の`), 1-to-many `Hans → Hant` traps (`發`/`髮`, `後`/`后`, `乾`/`幹`/`干`, `復`/`複`, `歷`/`曆`, `請稍候`), collocations (`迫不及待`, `截至`/`截止`, `必須`/`必需`, `登入`/`登陸`, `您們`, mixed `你`/`您`), 2,100+ disjoint 1-to-1 script bleed checks, regional vocabulary, statutory/toponym names, and formal SWC Cantonese calques (`走先`, `好過預期`, `給一份報告我`).
+- **Checks:** Japanese Kanji / Shinjitai / Kokuji bleed (`値`/`歩`/`黒`/`税込`/`読込`/`注文確認`/`の`), 1-to-many `Hans → Hant` traps (`發`/`髮`, `後`/`后`, `乾`/`幹`/`干`, `復`/`複`, `歷`/`曆`, `請稍候`), collocations (`迫不及待`, `截至`/`截止`, `必須`/`必需`, `登入`/`登陸`, `您們`, mixed `你`/`您`), 2,100+ disjoint 1-to-1 script bleed checks, regional vocabulary, statutory/toponym names, mixed CJK brackets, and formal SWC Cantonese calques (`走先`, `好過預期`, `給一份報告我`).
 - **Protected Carve-Outs:** Automatically preserves domestic agency titles (`香港個人資料（私隱）專員公署`), local street names (`中環荷里活道`), statutory names (`香港身份證`), `《book/statute titles》`, culinary homographs (`冰糖燉雪梨`), HK trade terms (`公証行`), code spans, URLs, Kana/Hangul spans, and placeholders (`%1$s`, `{var}`).
 
 ---

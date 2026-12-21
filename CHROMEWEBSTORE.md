@@ -36,7 +36,10 @@ Single source of truth for publishing **Corrector Ai — Chinese & Cantonese Che
 ```text
 Check Chinese and Cantonese character forms, regional vocabulary, and grammar in real time as you write on any website — 100% locally on your device, with optional built-in Gemini Nano AI.
 
-Unlike generic spell checkers that treat Chinese as a simple Simplified vs. Traditional toggle, Corrector Ai proofreads your writing across regional standards and written registers so every character and term fits your target audience.
+Unlike generic spell checkers that treat Chinese as a simple Simplified vs. Traditional toggle, Corrector Ai proofreads your writing across regional standards and written registers so every character and term fits your target audience:
+• 7 Regional BCP-47 Profiles: Hong Kong Traditional (zh-Hant-HK), Hong Kong Written Cantonese (yue-Hant-HK), Macau Traditional (zh-Hant-MO), Taiwan Traditional (zh-Hant-TW), Mainland China Simplified (zh-Hans-CN), Singapore Simplified (zh-Hans-SG), and Malaysia Simplified (zh-Hans-MY).
+• Official Regional Authorities + Smart Advisories: Checks against HK EDB (賬戶/身分/裏/温/枱/着 vs 著), TW MoE (帳戶/裡/溫/檯/計畫/澈底), PRC TGH, LSHK Jyutping 粵文正字 (畀/晒/下/而家/噉樣), and W3C clreq (……) — while surfacing archaic textbook-only variants (群→羣, 衛→衞, 麵→麪) as non-intrusive amber advisories so "Fix All" keeps everyday HK words like 群組, 衛生, and 麵包 natural.
+• Written Registers: Standard Written Chinese (書面語) vs. Written Cantonese (粵文), including Cantonese leak and syntactic calque detection (走先, 好過預期, 給一份報告我).
 
 FEATURES
 • 7 Regional Profiles — Proofread for Hong Kong Traditional, Hong Kong Written Cantonese, Macau Traditional, Taiwan Traditional, Mainland China Simplified, Singapore Simplified, and Malaysia Simplified.
@@ -162,7 +165,7 @@ Paste these plain-English reasons directly into the **Privacy Practices** tab of
 
 | Permission | Type | Justification |
 | :--- | :--- | :--- |
-| `storage` | `permissions` | Saves user preferences (selected Chinese/Cantonese regional profile, commercial vs. official standard, on-device AI toggle, paused website hostnames, and personal ignored words) locally on the user's device via `chrome.storage.local`. |
+| `storage` | `permissions` | Saves user preferences (selected Chinese/Cantonese regional profile, written register, checking engine mode, paused website hostnames, and personal ignored words) locally on the user's device via `chrome.storage.local`. |
 | `activeTab` | `permissions` | Reads the hostname of the active tab only when the user clicks the extension toolbar icon, powering the per-site "Pause / Resume on site" button without requesting broad `tabs` access. |
 | `contextMenus` | `permissions` | Adds right-click menu options ("Check Chinese / Cantonese with Corrector Ai" and "Open Corrector Ai Workbench") on selected text or editable fields so users can send highlighted passages directly to the Side Panel Workbench. |
 | `sidePanel` | `permissions` | Opens the docked Corrector Ai Workbench alongside web pages for full-paragraph proofreading, multi-region copy localization, offline glossary lookup, and ignored-word management. |
