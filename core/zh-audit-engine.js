@@ -1449,3 +1449,66 @@ export function applyAllFixes(text, findings, { certainOnly = true } = {}) {
 
   return { text: updated, appliedCount };
 }
+
+/**
+ * Shift remaining findings' offsets, line/column numbers, and IDs after a single edit
+ * at [start, end) -> replacement, dropping only findings overlapping the edited span.
+ */
+export function adjustFindingsAfterEdit(findings, start, end, replacement, newText) {
+  if (!Array.isArray(findings) || findings.length === 0) return [];
+  const delta = String(replacement || '').length - (end - start);
+  const lineStarts = buildLineStarts(newText);
+  const next = [];
+
+  for (const f of findings) {
+    if (typeof f?.start !== 'number' || typeof f?.end !== 'number') continue;
+    if (f.end > start && f.start < end) continue;
+
+    const newStart = f.start >= end ? f.start + delta : f.start;
+    const newEnd = f.start >= end ? f.end + delta : f.end;
+    if (newStart < 0 || newEnd > newText.length || newStart >= newEnd) continue;
+    if (newText.slice(newStart, newEnd) !== f.found) continue;
+
+    const { line, column } = offsetToLineColWithIndex(newText, newStart, lineStarts);
+    const idPrefix = typeof f.id === 'string' && f.id.includes(':') ? f.id.split(':')[0] : f.rule_id;
+    next.push({
+      ...f,
+      id: `${idPrefix}:${newStart}:${newEnd}:${f.found}`,
+      start: newStart,
+      end: newEnd,
+      line,
+      column
+    });
+  }
+  return next;
+}
+
+/**
+ * Apply a user-selected subset of findings (certain, advisory, or Gemini Nano) right-to-left.
+ */
+export function applySelectedFixes(text, selectedFindings) {
+  if (!Array.isArray(selectedFindings) || selectedFindings.length === 0) {
+    return { text, appliedCount: 0, appliedEdits: [] };
+  }
+  const eligible = selectedFindings
+    .filter((f) => f && typeof f.start === 'number' && typeof f.end === 'number' && f.suggestion && f.found !== f.suggestion)
+    .sort((a, b) => b.start - a.start);
+
+  let updated = text;
+  let lastStart = Infinity;
+  let appliedCount = 0;
+  const appliedEdits = [];
+
+  for (const f of eligible) {
+    if (f.end > lastStart) continue;
+    if (updated.slice(f.start, f.end) !== f.found) continue;
+    const replacement = getPrimarySuggestion(f.suggestion);
+    updated = updated.slice(0, f.start) + replacement + updated.slice(f.end);
+    lastStart = f.start;
+    appliedCount += 1;
+    appliedEdits.push({ start: f.start, end: f.end, replacement });
+  }
+
+  return { text: updated, appliedCount, appliedEdits };
+}
+

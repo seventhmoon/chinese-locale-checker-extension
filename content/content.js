@@ -51,6 +51,7 @@
   let ruleFindings = [];
   let nanoFindings = [];
   let dismissedIds = new Set();
+  let selectedFindingIds = new Set();
   const MAX_DISMISSED_IDS = 500;
 
   function rememberDismissedId(id) {
@@ -536,6 +537,12 @@
         color: #ffffff;
       }
       .zh-btn-primary:hover { background: #1d4ed8; }
+      .zh-btn-selected {
+        background: #0f766e;
+        border-color: #0f766e;
+        color: #ffffff;
+      }
+      .zh-btn-selected:hover { background: #115e59; }
       .zh-btn-nano {
         background: #f5f3ff;
         border-color: #c4b5fd;
@@ -557,6 +564,19 @@
         border-radius: 8px;
         padding: 9px 10px;
         background: #ffffff;
+      }
+      .zh-issue-meta-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+      }
+      .zh-issue-check {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        accent-color: #2563eb;
+        cursor: pointer;
       }
       .zh-issue-meta {
         display: flex;
@@ -1031,7 +1051,7 @@
     return header;
   }
 
-  function buildIssueCardElement(finding) {
+  function buildIssueCardElement(finding, { selectable = false, onToggleSelect = null } = {}) {
     const card = document.createElement('div');
     card.className = 'zh-issue-card';
 
@@ -1059,7 +1079,26 @@
     const badgeSpan = document.createElement('span');
     badgeSpan.className = badgeClass;
     badgeSpan.textContent = badgeLabel;
-    meta.append(catSpan, badgeSpan);
+
+    if (selectable) {
+      const leftLabel = document.createElement('label');
+      leftLabel.className = 'zh-issue-meta-left';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'zh-issue-check';
+      cb.checked = selectedFindingIds.has(finding.id);
+      cb.setAttribute('aria-label', `Select fix for ${finding.found}`);
+      cb.addEventListener('change', (e) => {
+        if (!e.isTrusted) return;
+        if (cb.checked) selectedFindingIds.add(finding.id);
+        else selectedFindingIds.delete(finding.id);
+        if (typeof onToggleSelect === 'function') onToggleSelect();
+      });
+      leftLabel.append(cb, catSpan);
+      meta.append(leftLabel, badgeSpan);
+    } else {
+      meta.append(catSpan, badgeSpan);
+    }
 
     const diffRow = document.createElement('div');
     diffRow.className = 'zh-diff-row';
@@ -1117,6 +1156,7 @@
       e.preventDefault();
       e.stopPropagation();
       rememberDismissedId(finding.id);
+      selectedFindingIds.delete(finding.id);
       if (popoverMode === 'card') closePopover();
       renderOverlay();
     });
@@ -1150,7 +1190,14 @@
   }
 
   function renderPanelPopoverContent() {
+    const prevBody = popoverEl?.querySelector('.zh-pop-body');
+    const savedScrollTop = prevBody ? prevBody.scrollTop : 0;
+
     const findings = getCombinedFindings();
+    const validIds = new Set(findings.map((f) => f.id));
+    for (const id of selectedFindingIds) {
+      if (!validIds.has(id)) selectedFindingIds.delete(id);
+    }
     const certainFindings = findings.filter((f) => f.confidence === 'CERTAIN');
 
     const header = buildPopoverHeader('Corrector Ai 正字校對', 'Local');
@@ -1186,6 +1233,22 @@
       toolbar.appendChild(fixAllBtn);
     }
 
+    const fixSelectedBtn = document.createElement('button');
+    fixSelectedBtn.type = 'button';
+    fixSelectedBtn.className = 'zh-btn zh-btn-selected';
+    const syncSelectedBtn = () => {
+      const n = selectedFindingIds.size;
+      fixSelectedBtn.hidden = n === 0;
+      fixSelectedBtn.textContent = `Fix Selected (${n})`;
+    };
+    syncSelectedBtn();
+    fixSelectedBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      applySelectedToField();
+    });
+    toolbar.appendChild(fixSelectedBtn);
+
     if (settings.useGeminiNano) {
       const nanoBtn = document.createElement('button');
       nanoBtn.type = 'button';
@@ -1215,7 +1278,7 @@
       body.appendChild(empty);
     } else {
       for (const f of findings) {
-        body.appendChild(buildIssueCardElement(f));
+        body.appendChild(buildIssueCardElement(f, { selectable: true, onToggleSelect: syncSelectedBtn }));
       }
     }
 
@@ -1228,6 +1291,9 @@
     note.appendChild(noteSpan);
 
     popoverEl.replaceChildren(header, toolbar, body, note);
+    if (savedScrollTop > 0) {
+      body.scrollTop = savedScrollTop;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1235,6 +1301,8 @@
   // ---------------------------------------------------------------------------
 
   function setNativeInputValue(el, newValue, nextCursor) {
+    const savedScrollTop = el.scrollTop;
+    const savedScrollLeft = el.scrollLeft;
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (setter) {
@@ -1249,6 +1317,8 @@
         // ignore unsupported input types
       }
     }
+    el.scrollTop = savedScrollTop;
+    el.scrollLeft = savedScrollLeft;
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
@@ -1307,16 +1377,40 @@
     return parts[0] || raw;
   }
 
-  function applyAllFixesLocal(text, findings) {
-    if (engineMod?.applyAllFixes) {
+  function adjustNanoAfterEditLocal(start, end, replacement, nextText) {
+    if (nanoFindings.length === 0) return;
+    if (engineMod?.adjustFindingsAfterEdit) {
+      nanoFindings = engineMod.adjustFindingsAfterEdit(nanoFindings, start, end, replacement, nextText);
+    } else {
+      const delta = String(replacement || '').length - (end - start);
+      nanoFindings = nanoFindings
+        .filter((f) => !(f.end > start && f.start < end))
+        .map((f) => {
+          const ns = f.start >= end ? f.start + delta : f.start;
+          const ne = f.start >= end ? f.end + delta : f.end;
+          return { ...f, start: ns, end: ne };
+        })
+        .filter((f) => nextText.slice(f.start, f.end) === f.found);
+    }
+    if (lastNanoCheckedText) {
+      lastNanoCheckedText = nextText;
+    }
+  }
+
+  function applyAllFixesLocal(text, findings, certainOnly = true) {
+    if (certainOnly && engineMod?.applyAllFixes) {
       return engineMod.applyAllFixes(text, findings, { certainOnly: true });
     }
+    if (!certainOnly && engineMod?.applySelectedFixes) {
+      return engineMod.applySelectedFixes(text, findings);
+    }
     const eligible = findings
-      .filter((f) => f.confidence === 'CERTAIN' && f.suggestion && f.found !== f.suggestion)
+      .filter((f) => (!certainOnly || f.confidence === 'CERTAIN') && f.suggestion && f.found !== f.suggestion)
       .sort((a, b) => b.start - a.start);
     let updated = text;
     let lastStart = Infinity;
     let appliedCount = 0;
+    const appliedEdits = [];
     for (const f of eligible) {
       if (f.end > lastStart) continue;
       if (updated.slice(f.start, f.end) !== f.found) continue;
@@ -1324,8 +1418,9 @@
       updated = updated.slice(0, f.start) + rep + updated.slice(f.end);
       lastStart = f.start;
       appliedCount += 1;
+      appliedEdits.push({ start: f.start, end: f.end, replacement: rep });
     }
-    return { text: updated, appliedCount };
+    return { text: updated, appliedCount, appliedEdits };
   }
 
   function applySingleFindingToField(finding, chosenReplacement) {
@@ -1343,39 +1438,65 @@
       end = idx + finding.found.length;
     }
 
+    const nextText = text.slice(0, start) + replacement + text.slice(end);
+    selectedFindingIds.delete(finding.id);
+
     if (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT') {
-      const next = text.slice(0, start) + replacement + text.slice(end);
-      setNativeInputValue(activeEl, next, start + replacement.length);
+      setNativeInputValue(activeEl, nextText, start + replacement.length);
     } else {
       replaceInContentEditable(activeEl, start, end, replacement);
     }
+
+    // Shift remaining Gemini Nano findings instead of discarding them & restarting from scratch
+    adjustNanoAfterEditLocal(start, end, replacement, getFieldText(activeEl));
 
     if (popoverMode === 'card') closePopover();
     runRuleAuditNow();
   }
 
-  function applyAllCertainToField() {
-    if (!activeEl) return;
-    const findings = getCombinedFindings().filter((f) => f.confidence === 'CERTAIN');
-    if (findings.length === 0) return;
+  function applyFindingBatchToField(findingsBatch) {
+    if (!activeEl || !Array.isArray(findingsBatch) || findingsBatch.length === 0) return;
 
     const text = getFieldText(activeEl);
     if (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT') {
-      const { text: updated } = applyAllFixesLocal(text, findings);
+      let workingText = text;
+      const { text: updated, appliedEdits } = applyAllFixesLocal(text, findingsBatch, false);
       setNativeInputValue(activeEl, updated, updated.length);
+      if (Array.isArray(appliedEdits)) {
+        for (const edit of appliedEdits) {
+          const afterStep = workingText.slice(0, edit.start) + edit.replacement + workingText.slice(edit.end);
+          adjustNanoAfterEditLocal(edit.start, edit.end, edit.replacement, afterStep);
+          workingText = afterStep;
+        }
+      }
     } else {
       // Apply right-to-left so earlier DOM offsets remain valid
-      const sorted = [...findings].sort((a, b) => b.start - a.start);
+      const sorted = [...findingsBatch].sort((a, b) => b.start - a.start);
       let lastStart = Infinity;
+      let workingText = text;
       for (const f of sorted) {
         if (f.end > lastStart) continue;
         const primary = getPrimarySuggestionLocal(f.suggestion);
         replaceInContentEditable(activeEl, f.start, f.end, primary);
+        const afterStep = workingText.slice(0, f.start) + primary + workingText.slice(f.end);
+        adjustNanoAfterEditLocal(f.start, f.end, primary, afterStep);
+        workingText = afterStep;
         lastStart = f.start;
       }
     }
 
+    selectedFindingIds.clear();
     runRuleAuditNow();
+  }
+
+  function applySelectedToField() {
+    const chosen = getCombinedFindings().filter((f) => selectedFindingIds.has(f.id));
+    applyFindingBatchToField(chosen);
+  }
+
+  function applyAllCertainToField() {
+    const findings = getCombinedFindings().filter((f) => f.confidence === 'CERTAIN');
+    applyFindingBatchToField(findings);
   }
 
   // ---------------------------------------------------------------------------
@@ -1562,6 +1683,7 @@
     if (!el || !isFieldLargeEnough(el)) return;
     activeEl = el;
     dismissedIds.clear();
+    selectedFindingIds.clear();
     lastNanoCheckedText = '';
     lastNanoStatusNote = '';
 

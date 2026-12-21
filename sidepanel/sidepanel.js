@@ -5,6 +5,8 @@ import {
   lookupTerms,
   applyFix,
   applyAllFixes,
+  applySelectedFixes,
+  adjustFindingsAfterEdit,
   getSuggestionOptions
 } from '../core/zh-audit-engine.js';
 import { loadBundledShards } from '../core/shards-loader.js';
@@ -16,10 +18,12 @@ let shards = null;
 let settings = null;
 let lastRuleFindings = [];
 let lastNanoFindings = [];
+let selectedFindingIds = new Set();
 
 // DOM refs
 const chkProfile = document.getElementById('chk-profile');
 const chkInput = document.getElementById('chk-input');
+const btnFixSelected = document.getElementById('btn-fix-selected');
 const btnFixAll = document.getElementById('btn-fix-all');
 const btnNanoCheck = document.getElementById('btn-nano-check');
 const btnNanoPolish = document.getElementById('btn-nano-polish');
@@ -54,13 +58,28 @@ function setupTabs() {
   });
 }
 
-function runCheckerAudit() {
+function updateSelectedButton(allFindings) {
+  if (!btnFixSelected) return;
+  const validIds = new Set(allFindings.map((f) => f.id));
+  for (const id of selectedFindingIds) {
+    if (!validIds.has(id)) selectedFindingIds.delete(id);
+  }
+  const count = selectedFindingIds.size;
+  btnFixSelected.hidden = count === 0;
+  btnFixSelected.disabled = count === 0;
+  btnFixSelected.textContent = count > 0 ? `Fix Selected (${count})` : 'Fix Selected';
+}
+
+function runCheckerAudit({ preserveScroll = false } = {}) {
+  const savedScrollY = preserveScroll ? window.scrollY : 0;
   const text = chkInput.value;
   if (!text.trim()) {
     lastRuleFindings = [];
     lastNanoFindings = [];
+    selectedFindingIds.clear();
     chkSummary.textContent = 'Enter Chinese or Cantonese text to inspect.';
     btnFixAll.disabled = true;
+    updateSelectedButton([]);
     chkResults.replaceChildren();
     return;
   }
@@ -75,6 +94,9 @@ function runCheckerAudit() {
     shards
   );
   renderCheckerResults();
+  if (preserveScroll) {
+    window.scrollTo({ top: savedScrollY, behavior: 'instant' });
+  }
 }
 
 function createEmptyState(message, strongText = '') {
@@ -102,6 +124,51 @@ async function copyTextWithFeedback(text, btn) {
   }, 1200);
 }
 
+function applySingleWorkbenchFix(finding, replacement) {
+  const savedInputScroll = chkInput.scrollTop;
+  const before = chkInput.value;
+  let start = finding.start;
+  let end = finding.end;
+  if (before.slice(start, end) !== finding.found) {
+    const nearby = before.indexOf(finding.found, Math.max(0, start - 16));
+    if (nearby === -1) return;
+    start = nearby;
+    end = nearby + finding.found.length;
+  }
+  const nextText = applyFix(before, { ...finding, start, end }, replacement);
+  if (nextText === before) return;
+
+  chkInput.value = nextText;
+  chkInput.scrollTop = savedInputScroll;
+  selectedFindingIds.delete(finding.id);
+
+  // Shift remaining Gemini Nano findings instead of wiping them & starting over
+  lastNanoFindings = adjustFindingsAfterEdit(lastNanoFindings, start, end, replacement, nextText);
+  runCheckerAudit({ preserveScroll: true });
+}
+
+function applySelectedWorkbenchFixes() {
+  const all = [...lastRuleFindings, ...lastNanoFindings];
+  const chosen = all.filter((f) => selectedFindingIds.has(f.id));
+  if (chosen.length === 0) return;
+
+  const savedInputScroll = chkInput.scrollTop;
+  let workingText = chkInput.value;
+  let nextNano = lastNanoFindings;
+  const { text: updated, appliedEdits } = applySelectedFixes(workingText, chosen);
+  for (const edit of appliedEdits) {
+    const afterStep = workingText.slice(0, edit.start) + edit.replacement + workingText.slice(edit.end);
+    nextNano = adjustFindingsAfterEdit(nextNano, edit.start, edit.end, edit.replacement, afterStep);
+    workingText = afterStep;
+  }
+
+  chkInput.value = updated;
+  chkInput.scrollTop = savedInputScroll;
+  lastNanoFindings = nextNano;
+  selectedFindingIds.clear();
+  runCheckerAudit({ preserveScroll: true });
+}
+
 function renderCheckerResults() {
   const all = [...lastRuleFindings, ...lastNanoFindings].sort((a, b) => a.start - b.start);
   const certainCount = all.filter((f) => f.confidence === 'CERTAIN').length;
@@ -109,6 +176,7 @@ function renderCheckerResults() {
 
   btnFixAll.disabled = certainCount === 0;
   btnFixAll.textContent = certainCount > 0 ? `Fix All Certain (${certainCount})` : 'Fix All Certain';
+  updateSelectedButton(all);
 
   if (all.length === 0) {
     chkSummary.textContent = `✓ Clean for ${chkProfile.value}`;
@@ -134,13 +202,28 @@ function renderCheckerResults() {
 
     const head = document.createElement('div');
     head.className = 'issue-head';
+
+    const headLeft = document.createElement('label');
+    headLeft.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = selectedFindingIds.has(f.id);
+    checkbox.setAttribute('aria-label', `Select fix for ${f.found}`);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) selectedFindingIds.add(f.id);
+      else selectedFindingIds.delete(f.id);
+      updateSelectedButton(all);
+    });
+
     const locSpan = document.createElement('span');
     locSpan.style.cssText = 'font-size:11px;color:#64748b;font-weight:600;';
     locSpan.textContent = `L${f.line}:C${f.column} • ${f.rule_id}`;
+    headLeft.append(checkbox, locSpan);
+
     const badgeSpan = document.createElement('span');
     badgeSpan.className = pillCls;
     badgeSpan.textContent = pillText;
-    head.append(locSpan, badgeSpan);
+    head.append(headLeft, badgeSpan);
 
     const diffLine = document.createElement('div');
     diffLine.className = 'diff-line';
@@ -159,9 +242,7 @@ function renderCheckerResults() {
       btn.className = f.source === 'gemini-nano' ? 'sug-btn sug-btn-nano' : 'sug-btn';
       btn.textContent = opt;
       btn.addEventListener('click', () => {
-        chkInput.value = applyFix(chkInput.value, f, opt);
-        lastNanoFindings = [];
-        runCheckerAudit();
+        applySingleWorkbenchFix(f, opt);
       });
       chips.appendChild(btn);
     }
@@ -451,18 +532,35 @@ async function init() {
 
   chkInput.addEventListener('input', () => {
     lastNanoFindings = [];
+    selectedFindingIds.clear();
     runCheckerAudit();
   });
   chkProfile.addEventListener('change', () => {
     lastNanoFindings = [];
+    selectedFindingIds.clear();
     runCheckerAudit();
   });
 
+  if (btnFixSelected) {
+    btnFixSelected.addEventListener('click', applySelectedWorkbenchFixes);
+  }
+
   btnFixAll.addEventListener('click', () => {
-    const { text } = applyAllFixes(chkInput.value, lastRuleFindings, { certainOnly: true });
-    chkInput.value = text;
-    lastNanoFindings = [];
-    runCheckerAudit();
+    const savedInputScroll = chkInput.scrollTop;
+    const certain = lastRuleFindings.filter((f) => f.confidence === 'CERTAIN');
+    let workingText = chkInput.value;
+    let nextNano = lastNanoFindings;
+    const { text: updated, appliedEdits } = applySelectedFixes(workingText, certain);
+    for (const edit of appliedEdits) {
+      const afterStep = workingText.slice(0, edit.start) + edit.replacement + workingText.slice(edit.end);
+      nextNano = adjustFindingsAfterEdit(nextNano, edit.start, edit.end, edit.replacement, afterStep);
+      workingText = afterStep;
+    }
+    chkInput.value = updated;
+    chkInput.scrollTop = savedInputScroll;
+    lastNanoFindings = nextNano;
+    selectedFindingIds.clear();
+    runCheckerAudit({ preserveScroll: true });
   });
 
   btnNanoCheck.addEventListener('click', runNanoCheckInWorkbench);

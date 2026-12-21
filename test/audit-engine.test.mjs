@@ -308,3 +308,24 @@ test('Synced 1-to-many traps, modern tech lexicon, and MIXED_CJK_BRACKETS match 
   assert.ok(hkAdvisoryRules.has('MIXED_CJK_BRACKETS'));
 });
 
+test('adjustFindingsAfterEdit shifts remaining findings and applySelectedFixes applies chosen subset', async () => {
+  const { adjustFindingsAfterEdit, applySelectedFixes } = await import('../core/zh-audit-engine.js');
+  const text = '第一句有游戲，第二句有剩余，第三句有放松。';
+  const findings = auditText(text, { profile: 'zh-Hant-TW', standard: 'official' }, shards);
+  assert.equal(findings.length, 3);
+
+  // Apply only the first fix ('游戲' -> '遊戲') and verify remaining two shift accurately without being wiped
+  const first = findings[0];
+  const afterFirst = text.slice(0, first.start) + first.suggestion + text.slice(first.end);
+  const shifted = adjustFindingsAfterEdit(findings, first.start, first.end, first.suggestion, afterFirst);
+  assert.equal(shifted.length, 2);
+  assert.equal(afterFirst.slice(shifted[0].start, shifted[0].end), '剩余');
+  assert.equal(afterFirst.slice(shifted[1].start, shifted[1].end), '放松');
+
+  // Apply only a selected subset (1st and 3rd, skipping 2nd)
+  const { text: selectedOut, appliedCount } = applySelectedFixes(text, [findings[0], findings[2]]);
+  assert.equal(appliedCount, 2);
+  assert.equal(selectedOut, '第一句有遊戲，第二句有剩余，第三句有放鬆。');
+});
+
+
