@@ -9,6 +9,7 @@ import { GeminiNanoManager } from '../core/nano-client.js';
 import { loadBundledShards } from '../core/shards-loader.js';
 
 const nano = new GeminiNanoManager(globalThis);
+const activeOffscreenAudits = new Map();
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.target !== 'offscreen') return false;
@@ -21,15 +22,45 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return;
       }
 
+      if (message.type === 'OFFSCREEN_NANO_PREPARE') {
+        const res = await nano.prepareModel();
+        sendResponse(res);
+        return;
+      }
+
+      if (message.type === 'OFFSCREEN_NANO_ABORT') {
+        const key = message.requestKey || 'default';
+        const prev = activeOffscreenAudits.get(key);
+        if (prev) {
+          prev.abort();
+          activeOffscreenAudits.delete(key);
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+
       if (message.type === 'OFFSCREEN_NANO_AUDIT') {
-        const shards = await loadBundledShards();
-        const result = await nano.auditText(
-          message.text,
-          message.options || {},
-          message.existingFindings || [],
-          shards
-        );
-        sendResponse({ ok: true, ...result });
+        const key = message.requestKey || 'default';
+        const prev = activeOffscreenAudits.get(key);
+        if (prev) prev.abort();
+        const controller = new AbortController();
+        activeOffscreenAudits.set(key, controller);
+
+        try {
+          const shards = await loadBundledShards();
+          const result = await nano.auditText(
+            message.text,
+            message.options || {},
+            message.existingFindings || [],
+            shards,
+            controller.signal
+          );
+          sendResponse({ ok: true, ...result });
+        } finally {
+          if (activeOffscreenAudits.get(key) === controller) {
+            activeOffscreenAudits.delete(key);
+          }
+        }
         return;
       }
 

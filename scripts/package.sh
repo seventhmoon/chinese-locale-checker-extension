@@ -11,10 +11,9 @@ mkdir -p "${DIST_DIR}"
 rm -f "${OUT_ZIP}"
 
 cd "${REPO_ROOT}"
-zip -r "${OUT_ZIP}" \
+zip -r -X "${OUT_ZIP}" \
   manifest.json \
   LICENSE \
-  PRIVACY.md \
   _locales \
   background \
   content \
@@ -23,6 +22,13 @@ zip -r "${OUT_ZIP}" \
   icons \
   offscreen \
   popup \
-  sidepanel
+  sidepanel \
+  -x "*.DS_Store" \
+  -x "*/.DS_Store" \
+  -x "__MACOSX/*" \
+  -x "*/._*" \
+  -x "*.map" \
+  -x "Thumbs.db"
 
-echo "Packaged Chrome Web Store upload archive: ${OUT_ZIP}"
+SIZE_HUMAN="$(du -h "${OUT_ZIP}" | cut -f1 | tr -d ' ')"
+echo "Packaged Chrome Web Store upload archive: ${OUT_ZIP} (${SIZE_HUMAN})"

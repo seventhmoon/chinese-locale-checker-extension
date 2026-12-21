@@ -11,8 +11,10 @@ import {
   applyFix,
   applyAllFixes,
   resolveProfile,
+  getPrimarySuggestion,
   getSuggestionOptions
 } from '../core/zh-audit-engine.js';
+import { STRINGS, resolveUiLanguage, getHtmlLangTag } from '../core/i18n.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -205,9 +207,50 @@ test('lookupTerms returns accurate statutory, org, toponym, and lexicon entries'
   assert.equal(saudi[0].translations['zh-Hans-MY'], '沙地阿拉伯');
 });
 
-test('getSuggestionOptions splits alternative suggestions cleanly while keeping slash terms intact', () => {
+test('getSuggestionOptions and getPrimarySuggestion keep slash terms like 國家/地區 intact', () => {
   assert.deepEqual(getSuggestionOptions('請／謝謝'), ['請', '謝謝']);
   assert.deepEqual(getSuggestionOptions('國家/地區'), ['國家/地區']);
+  assert.equal(getPrimarySuggestion('請／謝謝'), '請');
+  assert.equal(getPrimarySuggestion('國家/地區'), '國家/地區');
+  assert.equal(getPrimarySuggestion('国家/地区'), '国家/地区');
+});
+
+test('yue-Hant-HK inherits HK regional lexicon and statutory checks without false positives on MO', () => {
+  const yueSample = '我部電腦裝咗新軟體同內存，仲睇緊隱私權政策。';
+  const yueFindings = auditText(yueSample, { profile: 'yue-Hant-HK', standard: 'ui' }, shards);
+  assert.equal(yueFindings.find((f) => f.found === '軟體')?.suggestion, '軟件');
+  assert.equal(yueFindings.find((f) => f.found === '內存')?.suggestion, '記憶體');
+  assert.equal(yueFindings.find((f) => f.found === '隱私權政策')?.suggestion, '私隱政策');
+
+  // Macau statutory copyright is 著作權 — must never be flagged on zh-Hant-MO
+  const moFindings = auditText('請參閱澳門著作權條款。', { profile: 'zh-Hant-MO', standard: 'official' }, shards);
+  assert.equal(moFindings.find((f) => f.found === '著作權'), undefined);
+});
+
+test('Unicode Script=Han regexes detect punctuation & particles adjacent to CJK Extension B Cantonese chars', () => {
+  const extB = '搭𨋢,好快而且𠝹刀の品質好';
+  const findings = auditText(extB, { profile: 'yue-Hant-HK', standard: 'ui' }, shards);
+  assert.equal(findings.find((f) => f.rule_id === 'HALFWIDTH_CJK_PUNCTUATION')?.suggestion, '，');
+  assert.equal(findings.find((f) => f.rule_id === 'JAPANESE_NO_PARTICLE')?.suggestion, '嘅');
+});
+
+test('i18n dictionaries have complete key parity and valid BCP-47 HTML lang tags', () => {
+  const enKeys = Object.keys(STRINGS.en).sort();
+  for (const lang of ['zh-Hant-HK', 'zh-Hant-TW', 'zh-Hans']) {
+    assert.deepEqual(Object.keys(STRINGS[lang]).sort(), enKeys, `Key mismatch in STRINGS[${lang}]`);
+    assert.deepEqual(
+      Object.keys(STRINGS[lang].categories).sort(),
+      Object.keys(STRINGS.en.categories).sort(),
+      `Category key mismatch in STRINGS[${lang}]`
+    );
+  }
+  assert.equal(resolveUiLanguage('auto', 'zh-HK'), 'zh-Hant-HK');
+  assert.equal(resolveUiLanguage('auto', 'yue-Hant-HK'), 'zh-Hant-HK');
+  assert.equal(resolveUiLanguage('auto', 'zh-TW'), 'zh-Hant-TW');
+  assert.equal(resolveUiLanguage('auto', 'zh-CN'), 'zh-Hans');
+  assert.equal(resolveUiLanguage('auto', 'en-US'), 'en');
+  assert.equal(getHtmlLangTag('zh-Hans'), 'zh-Hans-CN');
+  assert.notEqual(getHtmlLangTag('zh-Hans'), 'zh');
 });
 
 test('offsetToLineCol counts Unicode code points accurately after emojis and supplementary CJK', () => {
@@ -230,5 +273,104 @@ test('MIXED_PRONOUN_FORMALITY still detects standalone 您 even when preceded by
   assert.ok(mixed, 'Expected MIXED_PRONOUN_FORMALITY on standalone 您');
   assert.equal(mixed.start, sample.indexOf('您的'));
   assert.deepEqual(getSuggestionOptions(mixed.suggestion), ['你', '您']);
+});
+
+test('GitHub Issue #1 & polysemous char regression: 周, 什麼, 甚至, 清澈, 狼藉, 慰藉 never false-positive', () => {
+  // Exact snippet from GitHub Issue #1 (zh-Hant-HK, official)
+  const issue1 = '董經緯等出席，今年主題是憲法與國家發展規劃。周霽致辭時稱，憲法為香港更好融入和服務國家發展大局。';
+  assert.deepEqual(
+    auditText(issue1, { profile: 'zh-Hant-HK', standard: 'official' }, shards),
+    [],
+    'Surname 周 in 周霽 and surrounding HK prose must produce 0 false positives'
+  );
+
+  // Traditional 周圍, 眾所周知, 什麼 in TW & HK
+  const hantValid = '請問這是什麼意思？周先生在周圍檢查，眾所周知圓周率很重要。';
+  assert.deepEqual(auditText(hantValid, { profile: 'zh-Hant-TW', standard: 'ui' }, shards), []);
+  assert.deepEqual(auditText(hantValid, { profile: 'zh-Hant-HK', standard: 'ui' }, shards), []);
+
+  // Simplified 甚至, 清澈, 狼藉, 慰藉 must produce 0 false positives, while Traditional 週 is still flagged in Hans
+  const hansValid = '他甚至在杯盘狼藉的房间里看到清澈的湖水，寻得一丝慰藉。';
+  assert.deepEqual(auditText(hansValid, { profile: 'zh-Hans-CN', standard: 'ui' }, shards), []);
+
+  const hansWithTradWeek = '下週一请提交报告。';
+  const weekFindings = auditText(hansWithTradWeek, { profile: 'zh-Hans-CN', standard: 'ui' }, shards);
+  assert.equal(weekFindings.find((f) => f.found === '週')?.suggestion, '周');
+
+  // localizeText must preserve 甚至, 清澈, 狼藉, 慰藉 in Simplified and 周圍 in Traditional
+  const loc = localizeText(
+    '我們甚至在清澈的湖邊尋求慰藉，周圍非常安靜。',
+    ['zh-Hans-CN', 'zh-Hant-TW', 'zh-Hant-HK'],
+    'ui',
+    shards
+  );
+  assert.ok(loc.localizations['zh-Hans-CN'].includes('甚至'));
+  assert.ok(loc.localizations['zh-Hans-CN'].includes('清澈'));
+  assert.ok(loc.localizations['zh-Hans-CN'].includes('慰藉'));
+  assert.ok(!loc.localizations['zh-Hant-TW'].includes('週圍'));
+});
+
+test('URLs, comparison operators (< / >), and middle dots (・ U+30FB) do not swallow Chinese clauses', () => {
+  const afterUrl = '詳情請見 https://example.com/help，請在系統軟件清理內存並確認注文確認！';
+  const urlFindings = auditText(afterUrl, { profile: 'zh-Hant-TW', standard: 'ui' }, shards);
+  assert.ok(urlFindings.some((f) => f.found === '軟件' && f.suggestion === '軟體'));
+  assert.ok(urlFindings.some((f) => f.found === '內存' && f.suggestion === '記憶體'));
+  assert.ok(urlFindings.some((f) => f.found === '注文確認' && f.suggestion === '訂單確認'));
+
+  const withMath = '當 x < 10 時請更新軟件並清理內存 > 0。';
+  const mathFindings = auditText(withMath, { profile: 'zh-Hant-TW', standard: 'ui' }, shards);
+  assert.equal(mathFindings.length, 2);
+
+  const withMiddleDot = '馬克・吐溫推薦這款軟件與內存清理工具。';
+  const dotFindings = auditText(withMiddleDot, { profile: 'zh-Hant-TW', standard: 'ui' }, shards);
+  assert.equal(dotFindings.length, 2);
+});
+
+test('lookupTerms indexes forbidden/cross-region forms, localizeText protects carve-outs inside 《…》, and 迷你 avoids pronoun false positive', () => {
+  assert.equal(lookupTerms('內存', 'ui', shards)[0]?.matched_id, 'memory_ram');
+  assert.equal(lookupTerms('緩存', 'ui', shards)[0]?.matched_id, 'cache');
+  assert.equal(lookupTerms('默認', 'ui', shards)[0]?.matched_id, 'default');
+
+  const titled = localizeText('請查閱《佐治亚州指南》與《公证行手册》。', ['zh-Hant-HK', 'zh-Hant-TW'], 'official', shards);
+  assert.ok(titled.localizations['zh-Hant-HK'].includes('《喬治亞州指南》'));
+  assert.ok(titled.localizations['zh-Hant-HK'].includes('《公証行手冊》'));
+  assert.ok(titled.localizations['zh-Hant-TW'].includes('《喬治亞州指南》'));
+
+  // 迷你 ('mini') must not trigger MIXED_PRONOUN_FORMALITY alongside 您
+  assert.deepEqual(
+    auditText('這款迷你音箱非常適合您！', { profile: 'zh-Hant-HK', standard: 'ui' }, shards),
+    []
+  );
+
+  // Bounded applyFix must not mutate a distant duplicate when original occurrence was deleted
+  const distant = `${'甲'.repeat(80)}軟件`;
+  const fakeFinding = { start: 2, end: 4, found: '軟件', suggestion: '軟體' };
+  assert.equal(applyFix(distant, fakeFinding), distant);
+});
+
+test('expanded 2100+ 1-to-1 script table converts 親臨/品嚐/豐富/學習 accurately while respecting HK & Cantonese exemptions', () => {
+  const sample =
+    '請閱讀我們的私隱政策及個人資料收集聲明，或親臨香港中環荷里活道聯絡香港個人資料（私隱）專員公署，查閱《個人資料（私隱）條例》並品嚐冰糖燉雪梨。';
+  const loc = localizeText(sample, ['zh-Hans-CN', 'zh-Hant-TW'], 'ui', shards);
+  assert.ok(loc.localizations['zh-Hans-CN'].includes('亲临'), '親臨 must localize to 亲临 in Simplified');
+  assert.ok(loc.localizations['zh-Hans-CN'].includes('品尝'), '品嚐 must localize to 品尝 in Simplified');
+
+  const mixedHans = auditText('这个软件的內容非常豐富，歡迎大家學習與討論。', { profile: 'zh-Hans-CN', standard: 'ui' }, shards);
+  const flaggedChars = mixedHans.map((f) => f.found);
+  for (const ch of ['內', '豐', '歡', '學', '習', '與', '討', '論']) {
+    assert.ok(flaggedChars.includes(ch), `Expected Traditional '${ch}' to be flagged in zh-Hans-CN`);
+  }
+
+  // HK EDB shared glyphs (恒生, 税務, 兑換, 温暖) must not false-positive in zh-Hant-HK
+  assert.deepEqual(
+    auditText('恒生銀行提供外幣兑換及税務查詢服務，態度温暖親切。', { profile: 'zh-Hant-HK', standard: 'ui' }, shards),
+    []
+  );
+
+  // Cantonese UI conventional '試吓' and '唔該晒' must not trigger SIMPLIFIED_CHAR_IN_HANT on '吓' or '晒'
+  assert.deepEqual(
+    auditText('唔該晒你，等我試吓先！', { profile: 'yue-Hant-HK', standard: 'ui' }, shards),
+    []
+  );
 });
 

@@ -1,0 +1,78 @@
+name: False Positive / Rule Mistake
+description: Report valid Chinese or Cantonese text that was wrongly flagged, or an incorrect suggestion.
+title: "[False Positive] "
+labels: ["false-positive"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve **Corrector Ai**!
+        Please review and remove any personal or sensitive text before submitting.
+
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Target Regional Profile
+      options:
+        - zh-Hant-HK (Hong Kong Traditional)
+        - yue-Hant-HK (Hong Kong Written Cantonese)
+        - zh-Hant-MO (Macau Traditional)
+        - zh-Hant-TW (Taiwan Traditional)
+        - zh-Hans-CN (Mainland China Simplified)
+        - zh-Hans-SG (Singapore Simplified)
+        - zh-Hans-MY (Malaysia Simplified)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: standard
+    attributes:
+      label: Normative Standard
+      options:
+        - ui (UI / Commercial)
+        - official (Official / EDB / MoE / LSHK)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine_mode
+    attributes:
+      label: Checking Engine Mode
+      options:
+        - nano_only (Nano Only)
+        - hybrid (Rules + Nano)
+        - rules (Rules Only)
+    validations:
+      required: true
+
+  - type: input
+    id: flagged
+    attributes:
+      label: Flagged Text & Suggested Replacement
+      description: What was underlined and what did Corrector Ai suggest?
+      placeholder: 'e.g. "周" → "週" (Rule: SIMPLIFIED_CHAR_IN_HANT)'
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context Snippet (Please redact private info)
+      description: A short sentence or phrase showing how the word is used.
+      placeholder: "Paste a short non-sensitive sentence here…"
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior & Reference
+      description: Why is the original text valid (or what should the suggestion be)? Links to HK EDB, TW MoE, LSHK, or official dictionaries are welcome.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Extension Version
+      placeholder: "e.g. 1.1.0"

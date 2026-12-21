@@ -26,13 +26,17 @@
   };
 
   let engineMod = null;
+  let i18nMod = null;
+  let issueReportMod = null;
   let shards = null;
   let settings = {
     enabled: true,
+    uiLanguage: 'auto',
     profile: 'zh-Hant-HK',
     standard: 'ui',
     register: 'auto',
-    useGeminiNano: false,
+    engineMode: 'nano_only',
+    useGeminiNano: true,
     nanoTriggerMode: 'auto',
     showAdvisories: true,
     showInlineUnderlines: true,
@@ -40,6 +44,29 @@
     disabledHosts: [],
     ignoredTerms: []
   };
+
+  function getEngineMode() {
+    if (
+      settings.engineMode === 'nano_only' ||
+      settings.engineMode === 'hybrid' ||
+      settings.engineMode === 'rules'
+    ) {
+      return settings.engineMode;
+    }
+    return typeof settings.useGeminiNano === 'boolean'
+      ? settings.useGeminiNano
+        ? 'hybrid'
+        : 'rules'
+      : 'nano_only';
+  }
+
+  function isRulesActive() {
+    return getEngineMode() !== 'nano_only';
+  }
+
+  function isNanoActive() {
+    return getEngineMode() !== 'rules';
+  }
 
   let activeEl = null;
   let isComposing = false;
@@ -71,6 +98,17 @@
 
   const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u{20000}-\u{2ceaf}]/u;
   const SKIP_CE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+  const BLOCK_DISPLAY_TYPES = new Set([
+    'block',
+    'list-item',
+    'flex',
+    'grid',
+    'table',
+    'table-row',
+    'table-cell'
+  ]);
+  const MAX_INLINE_UNDERLINE_CHARS = 30000;
+  let mirrorGeometryCache = null;
 
   function isExtensionContextValid() {
     try {
@@ -161,12 +199,20 @@
         if (node.nodeType === Node.ELEMENT_NODE) {
           if (SKIP_CE_TAGS.has(node.tagName)) return NodeFilter.FILTER_REJECT;
           if (node !== root && node.getAttribute?.('contenteditable') === 'false') {
-            return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
           }
           if (node.tagName === 'BR') return NodeFilter.FILTER_ACCEPT;
           return NodeFilter.FILTER_SKIP;
         }
         if (node.nodeValue && node.nodeValue.length > 0) {
+          // Reject text nodes nested inside an already-accepted contenteditable="false" subtree
+          let anc = node.parentElement;
+          while (anc && anc !== root) {
+            if (anc.getAttribute?.('contenteditable') === 'false') {
+              return NodeFilter.FILTER_REJECT;
+            }
+            anc = anc.parentElement;
+          }
           return NodeFilter.FILTER_ACCEPT;
         }
         return NodeFilter.FILTER_SKIP;
@@ -174,11 +220,19 @@
     });
 
     let lastBlock = null;
+    const displayCache = new Map();
+    const getCachedDisplay = (elNode) => {
+      let d = displayCache.get(elNode);
+      if (d === undefined) {
+        d = getComputedStyle(elNode).display;
+        displayCache.set(elNode, d);
+      }
+      return d;
+    };
     const findBlock = (node) => {
       let p = node.parentElement;
       while (p && p !== root) {
-        const display = getComputedStyle(p).display;
-        if (display === 'block' || display === 'list-item' || display === 'flex' || display === 'grid') {
+        if (p.tagName === 'PRE' || BLOCK_DISPLAY_TYPES.has(getCachedDisplay(p))) {
           return p;
         }
         p = p.parentElement;
@@ -188,9 +242,16 @@
 
     let node;
     while ((node = walker.nextNode())) {
-      if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BR') {
-        fullText += '\n';
-        continue;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.tagName === 'BR') {
+          fullText += '\n';
+          continue;
+        }
+        if (node !== root && node.getAttribute?.('contenteditable') === 'false') {
+          // Insert Object Replacement Character so non-editable @mention chips isolate surrounding CJK spans
+          fullText += '\uFFFC';
+          continue;
+        }
       }
       const blk = findBlock(node);
       if (lastBlock && blk !== lastBlock && fullText.length > 0 && !fullText.endsWith('\n')) {
@@ -207,6 +268,34 @@
     return { text: fullText, segments };
   }
 
+  function findSegmentStartPos(segments, offset) {
+    for (const seg of segments) {
+      if (offset >= seg.start && offset < seg.end) {
+        return { node: seg.node, offset: offset - seg.start };
+      }
+    }
+    for (const seg of segments) {
+      if (offset === seg.end) {
+        return { node: seg.node, offset: seg.end - seg.start };
+      }
+    }
+    return null;
+  }
+
+  function findSegmentEndPos(segments, offset) {
+    for (const seg of segments) {
+      if (offset > seg.start && offset <= seg.end) {
+        return { node: seg.node, offset: offset - seg.start };
+      }
+    }
+    for (const seg of segments) {
+      if (offset === seg.start) {
+        return { node: seg.node, offset: 0 };
+      }
+    }
+    return null;
+  }
+
   function getFieldText(el) {
     if (!el) return '';
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -215,13 +304,66 @@
     return extractContentEditableModel(el).text;
   }
 
+  function makeDismissKey(f) {
+    return `${f.rule_id}:${f.found}`;
+  }
+
   function getCombinedFindings() {
-    const merged = [...ruleFindings, ...nanoFindings].filter((f) => !dismissedIds.has(f.id));
+    const ignoredSet = new Set(settings.ignoredTerms || []);
+    const merged = [...ruleFindings, ...nanoFindings].filter(
+      (f) =>
+        !ignoredSet.has(f.found) &&
+        !dismissedIds.has(f.id) &&
+        !dismissedIds.has(makeDismissKey(f))
+    );
     merged.sort((a, b) => {
       if (a.start !== b.start) return a.start - b.start;
       return a.end - b.end;
     });
     return merged;
+  }
+
+  function getUiStrings() {
+    if (i18nMod?.getDict) {
+      return i18nMod.getDict(settings.uiLanguage || 'auto');
+    }
+    return {
+      stdUi: 'UI / Commercial',
+      stdOfficial: 'Official / EDB / MoE',
+      badgeCertain: 'Certain',
+      badgeAdvisory: 'Advisory',
+      badgeNano: '✦ Gemini Nano',
+      btnIgnoreWord: 'Ignore "{word}"',
+      btnDismiss: 'Dismiss',
+      btnReportIssue: 'Report Issue',
+      btnReportFalsePositive: 'Report',
+      btnReportFalsePositiveTitle: 'Report false positive or rule mistake on GitHub',
+      inpagePanelTitle: 'Corrector Ai Proofreader',
+      inpageLocalBadge: '100% Local',
+      inpageFixAllFmt: 'Fix All ({n})',
+      inpageNanoChecking: '✦ Checking…',
+      inpageNanoBtn: '✦ Gemini Nano',
+      inpageCleanTitle: '✓ No issues found',
+      inpageCleanSubFmt: 'Checked against {profile} ({std}).',
+      inpageNanoOnlyWaiting: '✦ Nano Only mode',
+      inpageNanoOnlyWaitingSub: 'Click "✦ Gemini Nano" above (or pause typing in Auto mode) to check locally.',
+      inpageFootRulesOnly: 'Offline rules • Zero network calls',
+      inpageFootNanoEnabled: '✦ Rules + Local Gemini Nano',
+      inpageFootNanoOnly: '✦ Local Gemini Nano Only',
+      engineRules: 'Rules Only',
+      engineHybrid: 'Rules + Nano',
+      engineNanoOnly: 'Nano Only',
+      btnSwitchToRules: 'Switch to Rules + Nano',
+      inpageOpenWorkbench: 'Workbench ↗',
+      profileShort: PROFILE_SHORT,
+      categories: {}
+    };
+  }
+
+  function fmtStr(template, vars = {}) {
+    return String(template || '').replace(/\{(\w+)\}/g, (_, k) =>
+      vars[k] !== undefined ? String(vars[k]) : `{${k}}`
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -367,7 +509,7 @@
         display: none;
         width: 348px;
         max-width: calc(100vw - 16px);
-        max-height: 410px;
+        max-height: min(410px, calc(100vh - 16px));
         background: #ffffff;
         border: 1px solid #e5e7eb;
         border-radius: 12px;
@@ -535,7 +677,11 @@
       .zh-issue-actions {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 8px;
+      }
+      .zh-link-btn-report {
+        margin-left: auto;
       }
       .zh-link-btn {
         border: none;
@@ -547,6 +693,11 @@
         cursor: pointer;
       }
       .zh-link-btn:hover { color: #0f172a; text-decoration: underline; }
+      .zh-note-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+      }
 
       .zh-empty {
         text-align: center;
@@ -624,17 +775,44 @@
     }, 260);
   }
 
-  function closePopover() {
+  function scheduleDetachIfBlurred() {
+    if (!activeEl) return;
+    clearTimeout(blurHideTimer);
+    blurHideTimer = setTimeout(() => {
+      if (!activeEl) return;
+      const focused = document.activeElement;
+      if (focused && (focused === activeEl || activeEl.contains(focused))) return;
+      if (focused && shadowHost && (focused === shadowHost || shadowHost.contains(focused))) return;
+      if (popoverMode) return;
+      detachFromField();
+    }, 180);
+  }
+
+  function closePopover({ checkFocus = true } = {}) {
+    const wasOpen = popoverMode !== null;
     popoverMode = null;
     activeFindingId = null;
     if (popoverEl) {
       popoverEl.classList.remove('open');
       popoverEl.innerHTML = '';
     }
+    if (wasOpen && checkFocus && activeEl) {
+      const focused = document.activeElement;
+      if (!focused || (focused !== activeEl && !activeEl.contains(focused))) {
+        if (focused === shadowHost || shadowHost?.contains(focused)) {
+          try {
+            document.activeElement?.blur?.();
+          } catch {
+            // ignore
+          }
+        }
+        scheduleDetachIfBlurred();
+      }
+    }
   }
 
   function hideAllUI() {
-    closePopover();
+    closePopover({ checkFocus: false });
     if (underlineLayer) underlineLayer.innerHTML = '';
     if (pillBtn) pillBtn.style.display = 'none';
   }
@@ -649,7 +827,8 @@
   }
 
   function computeInputRects(el, text, findings) {
-    const mirror = ensureMirror();
+    if (text.length > MAX_INLINE_UNDERLINE_CHARS) return [];
+
     const cs = getComputedStyle(el);
     const elRect = el.getBoundingClientRect();
     const isSingleLine = el.tagName === 'INPUT';
@@ -658,109 +837,126 @@
     const borderTop = parseFloat(cs.borderTopWidth) || 0;
     const borderRight = parseFloat(cs.borderRightWidth) || 0;
     const borderBottom = parseFloat(cs.borderBottomWidth) || 0;
-
-    const copyProps = [
-      'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant',
-      'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent',
-      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
-      'direction', 'tabSize', 'wordBreak', 'overflowWrap', 'textAlign'
-    ];
-    for (const p of copyProps) {
-      mirror.style[p] = cs[p];
-    }
-    mirror.style.borderStyle = 'solid';
-    mirror.style.borderColor = 'transparent';
-    mirror.style.boxSizing = 'border-box';
-
-    // Account for vertical scrollbar width inside <textarea> so soft-wrap columns match 1:1
     const innerClientW = el.clientWidth > 0 ? el.clientWidth + borderLeft + borderRight : elRect.width;
-    mirror.style.width = `${isSingleLine ? elRect.width : innerClientW}px`;
-    mirror.style.height = isSingleLine ? `${elRect.height}px` : 'auto';
-    mirror.style.display = isSingleLine ? 'flex' : 'block';
-    mirror.style.alignItems = isSingleLine ? 'center' : 'stretch';
-    mirror.style.whiteSpace = isSingleLine ? 'pre' : 'pre-wrap';
-    mirror.style.wordWrap = isSingleLine ? 'normal' : 'break-word';
+    const layoutW = isSingleLine ? elRect.width : innerClientW;
+    const layoutH = isSingleLine ? elRect.height : 0;
+    const styleSig = `${layoutW}|${layoutH}|${cs.fontFamily}|${cs.fontSize}|${cs.lineHeight}|${cs.paddingLeft}|${cs.paddingTop}|${cs.paddingRight}|${cs.letterSpacing}`;
+    const findingsKey = findings.map((f) => `${f.id}:${f.start}:${f.end}`).join(',');
 
-    // Build mirror DOM with <span> around each finding
-    mirror.innerHTML = '';
-    const flowContainer = isSingleLine ? document.createElement('span') : mirror;
-    if (isSingleLine) {
-      flowContainer.style.whiteSpace = 'pre';
-      mirror.appendChild(flowContainer);
-    }
-
-    let cursor = 0;
-    const spanMap = new Map();
-    for (const f of findings) {
-      if (f.start < cursor || f.end > text.length) continue;
-      if (f.start > cursor) {
-        flowContainer.appendChild(document.createTextNode(text.slice(cursor, f.start)));
+    let relativeItems;
+    if (
+      mirrorGeometryCache &&
+      mirrorGeometryCache.el === el &&
+      mirrorGeometryCache.text === text &&
+      mirrorGeometryCache.findingsKey === findingsKey &&
+      mirrorGeometryCache.styleSig === styleSig
+    ) {
+      relativeItems = mirrorGeometryCache.relativeItems;
+    } else {
+      const mirror = ensureMirror();
+      const copyProps = [
+        'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant',
+        'letterSpacing', 'wordSpacing', 'lineHeight', 'textTransform', 'textIndent',
+        'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+        'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+        'direction', 'tabSize', 'wordBreak', 'overflowWrap', 'textAlign'
+      ];
+      for (const p of copyProps) {
+        mirror.style[p] = cs[p];
       }
-      const mark = document.createElement('span');
-      mark.textContent = text.slice(f.start, f.end);
-      flowContainer.appendChild(mark);
-      spanMap.set(f.id, mark);
-      cursor = f.end;
-    }
-    if (cursor < text.length) {
-      flowContainer.appendChild(document.createTextNode(text.slice(cursor)));
-    }
-    flowContainer.appendChild(document.createTextNode('\u200b'));
+      mirror.style.borderStyle = 'solid';
+      mirror.style.borderColor = 'transparent';
+      mirror.style.boxSizing = 'border-box';
+      mirror.style.width = `${layoutW}px`;
+      mirror.style.height = isSingleLine ? `${elRect.height}px` : 'auto';
+      mirror.style.display = isSingleLine ? 'flex' : 'block';
+      mirror.style.alignItems = isSingleLine ? 'center' : 'stretch';
+      mirror.style.whiteSpace = isSingleLine ? 'pre' : 'pre-wrap';
+      mirror.style.wordWrap = isSingleLine ? 'normal' : 'break-word';
 
-    const mirrorRect = mirror.getBoundingClientRect();
+      mirror.innerHTML = '';
+      const flowContainer = isSingleLine ? document.createElement('span') : mirror;
+      if (isSingleLine) {
+        flowContainer.style.whiteSpace = 'pre';
+        flowContainer.style.flexShrink = '0';
+        mirror.appendChild(flowContainer);
+      }
+
+      let cursor = 0;
+      const spanMap = new Map();
+      for (const f of findings) {
+        if (f.start < cursor || f.end > text.length) continue;
+        if (f.start > cursor) {
+          flowContainer.appendChild(document.createTextNode(text.slice(cursor, f.start)));
+        }
+        const mark = document.createElement('span');
+        mark.textContent = text.slice(f.start, f.end);
+        flowContainer.appendChild(mark);
+        spanMap.set(f.id, mark);
+        cursor = f.end;
+      }
+      if (cursor < text.length) {
+        flowContainer.appendChild(document.createTextNode(text.slice(cursor)));
+      }
+      flowContainer.appendChild(document.createTextNode('\u200b'));
+
+      const mirrorRect = mirror.getBoundingClientRect();
+      relativeItems = [];
+      for (const f of findings) {
+        const mark = spanMap.get(f.id);
+        if (!mark) continue;
+        for (const r of mark.getClientRects()) {
+          relativeItems.push({
+            finding: f,
+            relLeft: r.left - mirrorRect.left,
+            relTop: r.top - mirrorRect.top,
+            width: r.width,
+            height: r.height
+          });
+        }
+      }
+      mirrorGeometryCache = { el, text, findingsKey, styleSig, relativeItems };
+    }
+
     const clipLeft = elRect.left + borderLeft;
     const clipTop = elRect.top + borderTop;
     const clipRight = elRect.right - borderRight;
     const clipBottom = elRect.bottom - borderBottom;
 
     const results = [];
-    for (const f of findings) {
-      const mark = spanMap.get(f.id);
-      if (!mark) continue;
-      const rects = mark.getClientRects();
-      for (const r of rects) {
-        const left = elRect.left + (r.left - mirrorRect.left) - el.scrollLeft;
-        const top = elRect.top + (r.top - mirrorRect.top) - el.scrollTop;
-        const right = left + r.width;
-        const bottom = top + r.height;
+    for (const item of relativeItems) {
+      const left = elRect.left + item.relLeft - el.scrollLeft;
+      const top = elRect.top + item.relTop - el.scrollTop;
+      const right = left + item.width;
+      const bottom = top + item.height;
 
-        const cLeft = Math.max(left, clipLeft);
-        const cRight = Math.min(right, clipRight);
-        const cTop = Math.max(top, clipTop);
-        const cBottom = Math.min(bottom, clipBottom);
-        if (cRight - cLeft >= 2 && cBottom - cTop >= 4) {
-          results.push({
-            finding: f,
-            left: cLeft,
-            top: cBottom - 4,
-            width: cRight - cLeft,
-            height: 4,
-            anchorRect: { left: cLeft, top: cTop, right: cRight, bottom: cBottom }
-          });
-        }
+      const cLeft = Math.max(left, clipLeft);
+      const cRight = Math.min(right, clipRight);
+      const cTop = Math.max(top, clipTop);
+      const cBottom = Math.min(bottom, clipBottom);
+      if (cRight - cLeft >= 2 && cBottom - cTop >= 4) {
+        results.push({
+          finding: item.finding,
+          left: cLeft,
+          top: cBottom - 4,
+          width: cRight - cLeft,
+          height: 4,
+          anchorRect: { left: cLeft, top: cTop, right: cRight, bottom: cBottom }
+        });
       }
     }
     return results;
   }
 
   function computeContentEditableRects(el, findings) {
+    if (currentText.length > MAX_INLINE_UNDERLINE_CHARS) return [];
     const { segments } = extractContentEditableModel(el);
     const elRect = el.getBoundingClientRect();
     const results = [];
 
-    const findPos = (offset) => {
-      for (const seg of segments) {
-        if (offset >= seg.start && offset <= seg.end) {
-          return { node: seg.node, offset: offset - seg.start };
-        }
-      }
-      return null;
-    };
-
     for (const f of findings) {
-      const startPos = findPos(f.start);
-      const endPos = findPos(f.end);
+      const startPos = findSegmentStartPos(segments, f.start);
+      const endPos = findSegmentEndPos(segments, f.end);
       if (!startPos || !endPos) continue;
       try {
         const range = document.createRange();
@@ -790,7 +986,7 @@
     return results;
   }
 
-  function renderOverlay() {
+  function renderOverlay({ repositionOnly = false } = {}) {
     if (!activeEl || !settings.enabled || isHostDisabled() || !document.contains(activeEl)) {
       hideAllUI();
       return;
@@ -838,6 +1034,9 @@
     } else if (totalCount > 0) {
       pillClass += 'zh-pill-warn';
       pillHtml = `<span class="zh-pill-dot"></span><span>正</span><span class="zh-pill-count">${totalCount}</span>`;
+    } else if (getEngineMode() === 'nano_only' && currentText !== lastNanoCheckedText) {
+      pillClass += 'zh-pill-clean';
+      pillHtml = `<span class="zh-pill-dot" style="background:#7c3aed;"></span><span>正 ✦</span>`;
     } else {
       pillClass += 'zh-pill-clean';
       pillHtml = `<span class="zh-pill-dot"></span><span>正 ✓</span>`;
@@ -847,13 +1046,14 @@
 
     // 2. Render inline underlines
     underlineLayer.innerHTML = '';
+    let renderedBoxes = [];
     if (settings.showInlineUnderlines && findings.length > 0) {
-      const boxes =
+      renderedBoxes =
         activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT'
           ? computeInputRects(activeEl, currentText, findings)
           : computeContentEditableRects(activeEl, findings);
 
-      for (const box of boxes) {
+      for (const box of renderedBoxes) {
         const div = document.createElement('div');
         const cls =
           box.finding.source === 'gemini-nano'
@@ -885,9 +1085,19 @@
       }
     }
 
-    // Keep panel popover refreshed if open
+    // Keep popover anchored on scroll/resize without destroying internal scroll/select state
     if (popoverMode === 'panel') {
-      renderPanelPopoverContent();
+      if (!repositionOnly) {
+        renderPanelPopoverContent();
+      }
+      positionPopoverNear(pillBtn.getBoundingClientRect());
+    } else if (popoverMode === 'card' && repositionOnly && activeFindingId) {
+      const matchingBox = renderedBoxes.find((b) => b.finding.id === activeFindingId);
+      if (matchingBox) {
+        positionPopoverNear(matchingBox.anchorRect);
+      } else {
+        closePopover();
+      }
     }
   }
 
@@ -924,7 +1134,52 @@
     return parts.length > 0 ? parts : [raw];
   }
 
+  function openFindingReport(finding) {
+    let url;
+    if (issueReportMod?.buildFalsePositiveIssueUrl) {
+      url = issueReportMod.buildFalsePositiveIssueUrl({
+        finding,
+        text: currentText,
+        profile: settings.profile,
+        standard: settings.standard,
+        register: settings.register,
+        engineMode: getEngineMode()
+      });
+    } else {
+      const params = new URLSearchParams({
+        title: `[False Positive] "${finding.found || ''}" → "${finding.suggestion || ''}" (${settings.profile})`,
+        labels: 'false-positive',
+        body: `Rule ID: ${finding.rule_id || 'unknown'}\nProfile: ${settings.profile}\nStandard: ${settings.standard}\nFlagged: ${finding.found || ''}\nSuggestion: ${finding.suggestion || ''}\n`
+      });
+      url = `https://github.com/seventhmoon/chinese-locale-checker-extension/issues/new?${params.toString()}`;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  function openGeneralReport() {
+    let url;
+    if (issueReportMod?.buildGeneralIssueUrl) {
+      url = issueReportMod.buildGeneralIssueUrl({
+        type: 'l10n',
+        profile: settings.profile,
+        standard: settings.standard,
+        register: settings.register,
+        engineMode: getEngineMode(),
+        uiLanguage: settings.uiLanguage
+      });
+    } else {
+      const params = new URLSearchParams({
+        title: '[False Positive / L10n] ',
+        labels: 'l10n',
+        body: `Profile: ${settings.profile}\nStandard: ${settings.standard}\n`
+      });
+      url = `https://github.com/seventhmoon/chinese-locale-checker-extension/issues/new?${params.toString()}`;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
   function buildIssueCardElement(finding) {
+    const dict = getUiStrings();
     const card = document.createElement('div');
     card.className = 'zh-issue-card';
 
@@ -936,18 +1191,19 @@
           : 'zh-badge zh-badge-advisory';
     const badgeLabel =
       finding.source === 'gemini-nano'
-        ? '✦ Gemini Nano'
+        ? dict.badgeNano
         : finding.confidence === 'CERTAIN'
-          ? 'Certain'
-          : 'Advisory';
+          ? dict.badgeCertain
+          : dict.badgeAdvisory;
 
+    const catLabel = dict.categories?.[finding.category] || finding.category.replace(/_/g, ' ');
     const opts = getSuggestionOptionsLocal(finding.suggestion);
     const chipClass = finding.source === 'gemini-nano' ? 'zh-sug-chip zh-sug-chip-nano' : 'zh-sug-chip';
 
     card.innerHTML = `
       <div class="zh-issue-meta">
-        <span class="zh-issue-cat">${escapeHtml(finding.category.replace(/_/g, ' '))}</span>
-        <span class="${badgeClass}">${badgeLabel}</span>
+        <span class="zh-issue-cat">${escapeHtml(catLabel)}</span>
+        <span class="${badgeClass}">${escapeHtml(badgeLabel)}</span>
       </div>
       <div class="zh-diff-row">
         <span class="zh-found">${escapeHtml(finding.found)}</span>
@@ -956,8 +1212,13 @@
       </div>
       <p class="zh-rationale">${escapeHtml(finding.rationale)}</p>
       <div class="zh-issue-actions">
-        <button type="button" class="zh-link-btn" data-action="ignore">Ignore "${escapeHtml(finding.found)}"</button>
-        <button type="button" class="zh-link-btn" data-action="dismiss">Dismiss</button>
+        <button type="button" class="zh-link-btn" data-action="ignore">${escapeHtml(
+          fmtStr(dict.btnIgnoreWord, { word: finding.found })
+        )}</button>
+        <button type="button" class="zh-link-btn" data-action="dismiss">${escapeHtml(dict.btnDismiss)}</button>
+        <button type="button" class="zh-link-btn zh-link-btn-report" data-action="report" title="${escapeHtml(
+          dict.btnReportFalsePositiveTitle || 'Report false positive on GitHub'
+        )}">${escapeHtml(dict.btnReportFalsePositive || 'Report')}</button>
       </div>
     `;
 
@@ -967,7 +1228,7 @@
       chip.type = 'button';
       chip.className = chipClass;
       chip.textContent = opt;
-      chip.title = `Replace "${finding.found}" with "${opt}"`;
+      chip.title = `${finding.found} → ${opt}`;
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -986,14 +1247,22 @@
       e.preventDefault();
       e.stopPropagation();
       dismissedIds.add(finding.id);
+      dismissedIds.add(makeDismissKey(finding));
       if (popoverMode === 'card') closePopover();
       renderOverlay();
+    });
+
+    card.querySelector('[data-action="report"]').addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openFindingReport(finding);
     });
 
     return card;
   }
 
   function openFindingCard(finding, anchorRect) {
+    const dict = getUiStrings();
     popoverMode = 'card';
     activeFindingId = finding.id;
     popoverEl.innerHTML = '';
@@ -1001,7 +1270,9 @@
     const header = document.createElement('div');
     header.className = 'zh-pop-header';
     header.innerHTML = `
-      <span class="zh-pop-title">Corrector Ai <span class="zh-badge zh-badge-local">100% Local</span></span>
+      <span class="zh-pop-title">Corrector Ai <span class="zh-badge zh-badge-local">${escapeHtml(
+        dict.inpageLocalBadge
+      )}</span></span>
       <button type="button" class="zh-close-btn" aria-label="Close">×</button>
     `;
     header.querySelector('.zh-close-btn').addEventListener('click', () => closePopover());
@@ -1025,6 +1296,7 @@
   }
 
   function renderPanelPopoverContent() {
+    const dict = getUiStrings();
     const findings = getCombinedFindings();
     const certainFindings = findings.filter((f) => f.confidence === 'CERTAIN');
 
@@ -1034,8 +1306,8 @@
     header.className = 'zh-pop-header';
     header.innerHTML = `
       <span class="zh-pop-title">
-        Corrector Ai 正字校對
-        <span class="zh-badge zh-badge-local">Local</span>
+        ${escapeHtml(dict.inpagePanelTitle)}
+        <span class="zh-badge zh-badge-local">${escapeHtml(dict.inpageLocalBadge)}</span>
       </span>
       <button type="button" class="zh-close-btn" aria-label="Close">×</button>
     `;
@@ -1046,7 +1318,8 @@
 
     const profileSel = document.createElement('select');
     profileSel.className = 'zh-select';
-    for (const [pid, label] of Object.entries(PROFILE_SHORT)) {
+    const shortLabels = dict.profileShort || PROFILE_SHORT;
+    for (const [pid, label] of Object.entries(shortLabels)) {
       const opt = document.createElement('option');
       opt.value = pid;
       opt.textContent = label;
@@ -1060,20 +1333,32 @@
     const stdSel = document.createElement('select');
     stdSel.className = 'zh-select';
     stdSel.innerHTML = `
-      <option value="ui" ${settings.standard === 'ui' ? 'selected' : ''}>UI / Commercial</option>
-      <option value="official" ${settings.standard === 'official' ? 'selected' : ''}>Official / EDB / MoE</option>
+      <option value="ui" ${settings.standard === 'ui' ? 'selected' : ''}>${escapeHtml(dict.stdUi)}</option>
+      <option value="official" ${settings.standard === 'official' ? 'selected' : ''}>${escapeHtml(dict.stdOfficial)}</option>
     `;
     stdSel.addEventListener('change', async () => {
       await updateSettings({ standard: stdSel.value });
     });
 
-    toolbar.append(profileSel, stdSel);
+    const engineMode = getEngineMode();
+    const engineSel = document.createElement('select');
+    engineSel.className = 'zh-select';
+    engineSel.innerHTML = `
+      <option value="nano_only" ${engineMode === 'nano_only' ? 'selected' : ''}>${escapeHtml(dict.engineNanoOnly || 'Nano Only')}</option>
+      <option value="hybrid" ${engineMode === 'hybrid' ? 'selected' : ''}>${escapeHtml(dict.engineHybrid || 'Rules + Nano')}</option>
+      <option value="rules" ${engineMode === 'rules' ? 'selected' : ''}>${escapeHtml(dict.engineRules || 'Rules Only')}</option>
+    `;
+    engineSel.addEventListener('change', async () => {
+      await updateSettings({ engineMode: engineSel.value });
+    });
+
+    toolbar.append(profileSel, stdSel, engineSel);
 
     if (certainFindings.length > 0) {
       const fixAllBtn = document.createElement('button');
       fixAllBtn.type = 'button';
       fixAllBtn.className = 'zh-btn zh-btn-primary';
-      fixAllBtn.textContent = `Fix All (${certainFindings.length})`;
+      fixAllBtn.textContent = fmtStr(dict.inpageFixAllFmt, { n: certainFindings.length });
       fixAllBtn.addEventListener('click', (e) => {
         e.preventDefault();
         applyAllCertainToField();
@@ -1081,13 +1366,12 @@
       toolbar.appendChild(fixAllBtn);
     }
 
-    if (settings.useGeminiNano) {
+    if (isNanoActive()) {
       const nanoBtn = document.createElement('button');
       nanoBtn.type = 'button';
       nanoBtn.className = 'zh-btn zh-btn-nano';
       nanoBtn.disabled = nanoRunning;
-      nanoBtn.textContent = nanoRunning ? '✦ Checking…' : '✦ Gemini Nano';
-      nanoBtn.title = 'Run on-device Chrome Gemini Nano grammar & context check';
+      nanoBtn.textContent = nanoRunning ? dict.inpageNanoChecking : dict.inpageNanoBtn;
       nanoBtn.addEventListener('click', (e) => {
         e.preventDefault();
         triggerNanoAudit(true);
@@ -1101,10 +1385,33 @@
     if (findings.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'zh-empty';
-      empty.innerHTML = `
-        <strong>✓ No issues found</strong>
-        <span>Checked against ${escapeHtml(settings.profile)} (${settings.standard === 'ui' ? 'UI' : 'Official'}).</span>
-      `;
+      if (engineMode === 'nano_only' && currentText !== lastNanoCheckedText) {
+        empty.innerHTML = `
+          <strong style="color:#6d28d9;">${escapeHtml(dict.inpageNanoOnlyWaiting || '✦ Nano Only mode')}</strong>
+          <div style="margin-bottom:8px;">${escapeHtml(
+            lastNanoStatusNote ||
+              dict.inpageNanoOnlyWaitingSub ||
+              'Click "✦ Gemini Nano" above to check locally.'
+          )}</div>
+          <button type="button" class="zh-btn" data-action="switch-hybrid">${escapeHtml(
+            dict.btnSwitchToRules || 'Switch to Rules + Nano'
+          )}</button>
+        `;
+        empty.querySelector('[data-action="switch-hybrid"]').addEventListener('click', (e) => {
+          e.preventDefault();
+          updateSettings({ engineMode: 'hybrid' });
+        });
+      } else {
+        empty.innerHTML = `
+          <strong>${escapeHtml(dict.inpageCleanTitle)}</strong>
+          <span>${escapeHtml(
+            fmtStr(dict.inpageCleanSubFmt, {
+              profile: settings.profile,
+              std: settings.standard === 'ui' ? dict.stdUi : dict.stdOfficial
+            })
+          )}</span>
+        `;
+      }
       body.appendChild(empty);
     } else {
       for (const f of findings) {
@@ -1114,9 +1421,43 @@
 
     const note = document.createElement('div');
     note.className = 'zh-note';
+    const defaultFoot =
+      engineMode === 'nano_only'
+        ? dict.inpageFootNanoOnly || dict.inpageFootNanoEnabled
+        : engineMode === 'hybrid'
+          ? dict.inpageFootNanoEnabled
+          : dict.inpageFootRulesOnly;
+    const footText = lastNanoStatusNote || defaultFoot;
     note.innerHTML = `
-      <span>${escapeHtml(lastNanoStatusNote || (settings.useGeminiNano ? '✦ Local Gemini Nano enabled' : 'Deterministic rules • Zero cloud egress'))}</span>
+      <span>${escapeHtml(footText)}</span>
+      <span class="zh-note-actions">
+        <button type="button" class="zh-link-btn" data-action="report-general" title="${escapeHtml(
+          dict.btnReportFalsePositiveTitle || 'Report issue on GitHub'
+        )}">${escapeHtml(dict.btnReportIssue || 'Report Issue')}</button>
+        <button type="button" class="zh-link-btn" data-action="workbench">${escapeHtml(
+          dict.inpageOpenWorkbench
+        )}</button>
+      </span>
     `;
+    note.querySelector('[data-action="report-general"]').addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openGeneralReport();
+    });
+    note.querySelector('[data-action="workbench"]').addEventListener('click', async (e) => {
+      e.preventDefault();
+      if (!isExtensionContextValid()) return;
+      try {
+        await chrome.runtime.sendMessage({
+          type: 'OPEN_SIDEPANEL',
+          pendingText: currentText,
+          pendingTab: 'checker'
+        });
+        closePopover();
+      } catch {
+        // ignore
+      }
+    });
 
     popoverEl.append(header, toolbar, body, note);
   }
@@ -1144,24 +1485,17 @@
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function replaceInContentEditable(el, start, end, replacement) {
-    const { segments } = extractContentEditableModel(el);
-    const findPos = (offset) => {
-      for (const seg of segments) {
-        if (offset >= seg.start && offset <= seg.end) {
-          return { node: seg.node, offset: offset - seg.start };
-        }
-      }
-      return null;
-    };
-
-    const startPos = findPos(start);
-    const endPos = findPos(end);
+  function replaceInContentEditable(el, start, end, replacement, expectedFound = null) {
+    const { text, segments } = extractContentEditableModel(el);
+    if (expectedFound !== null && text.slice(start, end) !== expectedFound) return false;
+    const startPos = findSegmentStartPos(segments, start);
+    const endPos = findSegmentEndPos(segments, end);
     if (!startPos || !endPos) return false;
 
     const range = document.createRange();
     range.setStart(startPos.node, startPos.offset);
     range.setEnd(endPos.node, endPos.offset);
+    if (expectedFound !== null && range.toString() !== expectedFound) return false;
 
     el.focus();
     const sel = window.getSelection();
@@ -1224,12 +1558,12 @@
     const replacement = chosenReplacement ?? getPrimarySuggestionLocal(finding.suggestion);
     const text = getFieldText(activeEl);
 
-    // Resolve current span in case text shifted slightly
+    // Resolve current span in case text shifted slightly (bounded to ±16 code units)
     let start = finding.start;
     let end = finding.end;
     if (text.slice(start, end) !== finding.found) {
       const idx = text.indexOf(finding.found, Math.max(0, start - 16));
-      if (idx === -1) return;
+      if (idx === -1 || idx > start + 16) return;
       start = idx;
       end = idx + finding.found.length;
     }
@@ -1238,7 +1572,7 @@
       const next = text.slice(0, start) + replacement + text.slice(end);
       setNativeInputValue(activeEl, next, start + replacement.length);
     } else {
-      replaceInContentEditable(activeEl, start, end, replacement);
+      replaceInContentEditable(activeEl, start, end, replacement, finding.found);
     }
 
     if (popoverMode === 'card') closePopover();
@@ -1261,8 +1595,10 @@
       for (const f of sorted) {
         if (f.end > lastStart) continue;
         const primary = getPrimarySuggestionLocal(f.suggestion);
-        replaceInContentEditable(activeEl, f.start, f.end, primary);
-        lastStart = f.start;
+        if (!primary || f.found === primary) continue;
+        if (replaceInContentEditable(activeEl, f.start, f.end, primary, f.found)) {
+          lastStart = f.start;
+        }
       }
     }
 
@@ -1274,11 +1610,17 @@
   // ---------------------------------------------------------------------------
 
   async function ensureEngineLoaded() {
-    if (engineMod && shards) return true;
+    if (engineMod && shards && i18nMod && issueReportMod) return true;
     if (!isExtensionContextValid()) return false;
     try {
       if (!engineMod) {
         engineMod = await import(chrome.runtime.getURL('core/zh-audit-engine.js'));
+      }
+      if (!i18nMod) {
+        i18nMod = await import(chrome.runtime.getURL('core/i18n.js'));
+      }
+      if (!issueReportMod) {
+        issueReportMod = await import(chrome.runtime.getURL('core/issue-report.js'));
       }
       if (!shards) {
         const loader = await import(chrome.runtime.getURL('core/shards-loader.js'));
@@ -1306,33 +1648,42 @@
       return;
     }
 
-    const loaded = await ensureEngineLoaded();
-    if (loaded && engineMod && shards) {
-      ruleFindings = engineMod.auditText(text, settings, shards);
-    } else if (isExtensionContextValid()) {
-      try {
-        const resp = await chrome.runtime.sendMessage({
-          type: 'AUDIT_TEXT',
-          text,
-          options: settings
-        });
-        ruleFindings = resp?.ok && Array.isArray(resp.findings) ? resp.findings : [];
-      } catch {
+    if (!isRulesActive()) {
+      ruleFindings = [];
+      await ensureEngineLoaded();
+    } else {
+      const loaded = await ensureEngineLoaded();
+      if (loaded && engineMod && shards) {
+        ruleFindings = engineMod.auditText(text, settings, shards);
+      } else if (isExtensionContextValid()) {
+        try {
+          const resp = await chrome.runtime.sendMessage({
+            type: 'AUDIT_TEXT',
+            text,
+            options: settings
+          });
+          ruleFindings = resp?.ok && Array.isArray(resp.findings) ? resp.findings : [];
+        } catch {
+          ruleFindings = [];
+        }
+      } else {
         ruleFindings = [];
       }
-    } else {
-      ruleFindings = [];
     }
 
-    // Clear stale Nano findings when text changes
-    if (text !== lastNanoCheckedText) {
+    // Clear stale Nano findings when text changes or Nano is disabled
+    if (!isNanoActive() || text !== lastNanoCheckedText) {
       nanoFindings = [];
+    }
+    if (!isNanoActive()) {
+      clearTimeout(nanoTimer);
+      lastNanoStatusNote = '';
     }
 
     renderOverlay();
 
     if (
-      settings.useGeminiNano &&
+      isNanoActive() &&
       settings.nanoTriggerMode === 'auto' &&
       text.trim().length >= 4 &&
       text !== lastNanoCheckedText
@@ -1345,7 +1696,7 @@
   async function triggerNanoAudit(force = false) {
     if (teardownIfOrphaned()) return;
     if (!activeEl || !settings.enabled || isHostDisabled()) return;
-    if (!settings.useGeminiNano && !force) return;
+    if (!isNanoActive() && !force) return;
 
     const text = getFieldText(activeEl);
     if (!text || !CJK_RE.test(text) || text.trim().length < 4) return;
@@ -1378,6 +1729,8 @@
           nanoFindings.length > 0
             ? `✦ Gemini Nano found ${nanoFindings.length} suggestion(s)`
             : '✦ Gemini Nano: looks natural';
+      } else if (resp?.status === 'aborted') {
+        return;
       } else if (resp?.status && resp.status !== 'disabled') {
         nanoFindings = [];
         lastNanoStatusNote = resp.detail || `Gemini Nano: ${resp.status}`;
@@ -1396,6 +1749,11 @@
 
   function scheduleAudit() {
     if (isComposing) return;
+    if (nanoRunning && isExtensionContextValid()) {
+      nanoRequestSeq += 1;
+      nanoRunning = false;
+      chrome.runtime.sendMessage({ type: 'NANO_ABORT' }).catch(() => {});
+    }
     clearTimeout(ruleTimer);
     ruleTimer = setTimeout(runRuleAuditNow, 150);
   }
@@ -1502,6 +1860,12 @@
       activeEl.removeEventListener('compositionend', handleCompEnd);
     }
     activeEl = null;
+    mirrorGeometryCache = null;
+    if (nanoRunning && isExtensionContextValid()) {
+      nanoRequestSeq += 1;
+      nanoRunning = false;
+      chrome.runtime.sendMessage({ type: 'NANO_ABORT' }).catch(() => {});
+    }
     ruleFindings = [];
     nanoFindings = [];
     currentText = '';
@@ -1534,7 +1898,7 @@
     if (repositionRaf) cancelAnimationFrame(repositionRaf);
     repositionRaf = requestAnimationFrame(() => {
       repositionRaf = null;
-      renderOverlay();
+      renderOverlay({ repositionOnly: true });
     });
   }
 
@@ -1555,16 +1919,7 @@
   document.addEventListener(
     'focusout',
     () => {
-      if (!activeEl) return;
-      clearTimeout(blurHideTimer);
-      blurHideTimer = setTimeout(() => {
-        if (!activeEl) return;
-        const focused = document.activeElement;
-        if (focused && (focused === activeEl || activeEl.contains(focused))) return;
-        if (focused && shadowHost && (focused === shadowHost || shadowHost.contains(focused))) return;
-        if (popoverMode) return;
-        detachFromField();
-      }, 180);
+      scheduleDetachIfBlurred();
     },
     true
   );
@@ -1612,9 +1967,9 @@
     });
 
     // Initial settings load
-    chrome.runtime
-      .sendMessage({ type: 'GET_SETTINGS' })
-      .then((resp) => {
+    (async () => {
+      try {
+        const resp = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
         if (resp?.ok && resp.settings) {
           settings = resp.settings;
         }
@@ -1622,7 +1977,9 @@
         if (focused && settings.enabled && !isHostDisabled()) {
           attachToField(focused);
         }
-      })
-      .catch(() => {});
+      } catch {
+        // Ignore if background context is not ready yet
+      }
+    })();
   }
 })();

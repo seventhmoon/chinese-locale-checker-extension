@@ -1,0 +1,68 @@
+name: Localization / Glossary Mistake (L10n)
+description: Report a regional terminology error in the Multi-Locale Localizer, Offline Glossary, or extension UI translation.
+title: "[L10n] "
+labels: ["l10n"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to report regional vocabulary, statutory translation, carve-out, or UI translation mistakes.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did the localization mistake appear?
+      options:
+        - Multi-Locale Localizer (Side Panel)
+        - Offline Glossary (Side Panel)
+        - Extension UI Translation (Popup / Side Panel / Popover / Context Menu)
+        - Missing Carve-Out (Proper noun, street name, agency, or culinary term was altered)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Affected Regional Profile / Locale
+      options:
+        - zh-Hant-HK (Hong Kong Traditional)
+        - yue-Hant-HK (Hong Kong Written Cantonese)
+        - zh-Hant-MO (Macau Traditional)
+        - zh-Hant-TW (Taiwan Traditional)
+        - zh-Hans-CN (Mainland China Simplified)
+        - zh-Hans-SG (Singapore Simplified)
+        - zh-Hans-MY (Malaysia Simplified)
+        - en (English UI)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: standard
+    attributes:
+      label: Normative Standard
+      options:
+        - ui (UI / Commercial)
+        - official (Official / EDB / MoE / LSHK)
+        - N/A (UI Translation)
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Current Output / Term
+      description: Paste the source text and current output (or the glossary/UI string). Please redact any personal text.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Localization & Official Reference
+      description: What should the localized term or phrase be, and why?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Extension Version
+      placeholder: "e.g. 1.1.0"

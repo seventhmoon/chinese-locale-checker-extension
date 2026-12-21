@@ -64,12 +64,16 @@ export const RULE_CATEGORIES = [
   { id: 'loanword_style', label: 'Loanword Plurals (外來詞複數)' }
 ];
 
+export const ENGINE_MODES = ['rules', 'hybrid', 'nano_only'];
+
 export const DEFAULT_SETTINGS = {
   enabled: true,
+  uiLanguage: 'auto', // 'auto' | 'en' | 'zh-Hant-HK' | 'zh-Hant-TW' | 'zh-Hans'
   profile: 'zh-Hant-HK',
   standard: 'ui', // 'ui' (commercial) | 'official' (educational)
   register: 'auto', // 'auto' | 'formal_swc' | 'colloquial_yue'
-  useGeminiNano: false, // Opt-in local on-device Gemini Nano Prompt API
+  engineMode: 'nano_only', // 'nano_only' (default) | 'hybrid' (Rules + Nano) | 'rules' (Rules Only)
+  useGeminiNano: true, // Synced boolean for backward compatibility (engineMode !== 'rules')
   nanoTriggerMode: 'auto', // 'auto' (after pause) | 'manual' (button click)
   showAdvisories: true,
   showInlineUnderlines: true,
@@ -78,10 +82,31 @@ export const DEFAULT_SETTINGS = {
   ignoredTerms: []
 };
 
+export function resolveEngineMode(obj = {}) {
+  if (ENGINE_MODES.includes(obj?.engineMode)) {
+    return obj.engineMode;
+  }
+  if (typeof obj?.useGeminiNano === 'boolean') {
+    return obj.useGeminiNano ? 'hybrid' : 'rules';
+  }
+  return DEFAULT_SETTINGS.engineMode;
+}
+
+export function usesRulesEngine(settings = {}) {
+  return resolveEngineMode(settings) !== 'nano_only';
+}
+
+export function usesNanoEngine(settings = {}) {
+  return resolveEngineMode(settings) !== 'rules';
+}
+
 export function mergeSettings(stored = {}) {
+  const engineMode = resolveEngineMode(stored);
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    engineMode,
+    useGeminiNano: engineMode !== 'rules',
     disabledCategories: Array.isArray(stored.disabledCategories) ? stored.disabledCategories : [],
     disabledHosts: Array.isArray(stored.disabledHosts) ? stored.disabledHosts : [],
     ignoredTerms: Array.isArray(stored.ignoredTerms) ? stored.ignoredTerms : []
@@ -98,9 +123,15 @@ export async function loadSettings() {
   return mergeSettings(res[SETTINGS_STORAGE_KEY] || res.zhorthoSettings || {});
 }
 
-export async function saveSettings(partial) {
+export async function saveSettings(partial = {}) {
   const current = await loadSettings();
-  const next = mergeSettings({ ...current, ...partial });
+  const normalizedPartial = { ...partial };
+  if (normalizedPartial.engineMode !== undefined && ENGINE_MODES.includes(normalizedPartial.engineMode)) {
+    normalizedPartial.useGeminiNano = normalizedPartial.engineMode !== 'rules';
+  } else if (normalizedPartial.useGeminiNano !== undefined && normalizedPartial.engineMode === undefined) {
+    normalizedPartial.engineMode = normalizedPartial.useGeminiNano ? 'hybrid' : 'rules';
+  }
+  const next = mergeSettings({ ...current, ...normalizedPartial });
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
   }

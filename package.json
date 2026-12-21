@@ -1,11 +1,12 @@
 {
   "name": "corrector-ai-extension",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Corrector Ai — 100% local Chrome extension for Chinese & Cantonese orthography, regional lexicon, and grammar checking in text fields with optional on-device Gemini Nano AI.",
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "package": "bash scripts/package.sh",
+    "promo": "node scripts/generate-promo.mjs",
     "sync-skill": "bash scripts/sync-skill-data.sh"
   },
   "repository": {

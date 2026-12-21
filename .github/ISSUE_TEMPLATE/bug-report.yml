@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a crash, inline underline misalignment, Gemini Nano issue, or broken UI behavior.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the Bug
+      description: A clear and concise description of what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open website / Side Panel Workbench
+        2. Select profile & engine mode
+        3. Type or click …
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine_mode
+    attributes:
+      label: Checking Engine Mode
+      options:
+        - nano_only (Nano Only)
+        - hybrid (Rules + Nano)
+        - rules (Rules Only)
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (Chrome version, OS, Extension version)
+      placeholder: "e.g. Chrome 138, macOS 15, Corrector Ai 1.1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: website
+    attributes:
+      label: Website / Editor Type (optional)
+      description: e.g. Gmail, Notion, GitHub, Reddit, or Side Panel Checker.

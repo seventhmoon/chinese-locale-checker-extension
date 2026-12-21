@@ -7,7 +7,14 @@
  * Strictly on-device: zero network calls, zero API keys, zero cloud egress.
  */
 
-import { hasCJK, offsetToLineCol } from './zh-audit-engine.js';
+import { hasCJK, offsetToLineCol, PLACEHOLDER_PATTERNS } from './zh-audit-engine.js';
+import { resolveUiLanguage } from './i18n.js';
+
+const MAX_AUDIT_CHUNKS = 4;
+
+const NANO_LANGUAGE_OPTIONS = {
+  expectedOutputs: [{ type: 'text', languages: ['en'] }]
+};
 
 const NANO_AUDIT_SCHEMA = {
   type: 'object',
@@ -46,6 +53,71 @@ export function getPromptApiProvider(globalObj = globalThis) {
   return { kind: 'none', api: null };
 }
 
+/**
+ * Slice a string up to maxUnits UTF-16 code units without splitting a surrogate pair.
+ */
+export function clipSafeUtf16(str, maxUnits = 1500) {
+  if (!str || str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const code = str.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+/**
+ * Split long text into surrogate-safe chunks <= maxUnits, preferring newline or sentence boundaries
+ * so polishText never truncates documents longer than the single-pass context budget.
+ */
+export function splitIntoSafeChunks(text, maxUnits = 1500) {
+  if (!text) return [];
+  if (text.length <= maxUnits) return [text];
+
+  const chunks = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const remaining = text.length - pos;
+    if (remaining <= maxUnits) {
+      chunks.push(text.slice(pos));
+      break;
+    }
+
+    let end = pos + maxUnits;
+    const prevCode = text.charCodeAt(end - 1);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+      end -= 1;
+    }
+
+    const windowSlice = text.slice(pos, end);
+    const minBreakOffset = Math.floor(windowSlice.length * 0.4);
+    let splitOffset = -1;
+
+    const nlIdx = windowSlice.lastIndexOf('\n');
+    if (nlIdx >= minBreakOffset) {
+      splitOffset = nlIdx + 1;
+    } else {
+      for (let i = windowSlice.length - 1; i >= minBreakOffset; i--) {
+        if ('。！？；.!?'.includes(windowSlice[i])) {
+          splitOffset = i + 1;
+          break;
+        }
+      }
+    }
+
+    const nextPos = splitOffset > 0 ? pos + splitOffset : end;
+    chunks.push(text.slice(pos, nextPos));
+    pos = nextPos;
+  }
+  return chunks;
+}
+
+export function resolveEffectiveRegister(profile = 'zh-Hant-HK', register = 'auto', profileMeta = null) {
+  if (register && register !== 'auto') return register;
+  if (profileMeta?.default_register) return profileMeta.default_register;
+  return String(profile).startsWith('yue') ? 'colloquial_yue' : 'formal_swc';
+}
+
 function withTimeout(promise, ms, fallbackMsg) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(fallbackMsg)), ms);
@@ -78,7 +150,7 @@ export async function checkNanoAvailability(globalObj = globalThis) {
   try {
     if (provider.kind === 'LanguageModel') {
       const rawStatus = await withTimeout(
-        provider.api.availability(),
+        provider.api.availability(NANO_LANGUAGE_OPTIONS),
         3000,
         'Timed out querying Chrome Built-in AI availability.'
       );
@@ -140,15 +212,29 @@ function describeAvailability(status) {
   }
 }
 
-export function buildAuditSystemPrompt({ profile = 'zh-Hant-HK', register = 'formal_swc', standard = 'ui', profileMeta = null }) {
+export function buildAuditSystemPrompt({
+  profile = 'zh-Hant-HK',
+  register = 'formal_swc',
+  standard = 'ui',
+  uiLanguage = 'en',
+  profileMeta = null
+}) {
+  const effectiveReg = resolveEffectiveRegister(profile, register, profileMeta);
+  const resolvedUi = resolveUiLanguage(uiLanguage);
   const scriptDesc = profileMeta?.script === 'Hans' ? 'Simplified Chinese (Hans)' : 'Traditional Chinese (Hant)';
   const glyphDesc = profileMeta?.glyph_standard || (profile.includes('TW') ? 'TW_MOE' : profile.includes('Hans') ? 'CN_TGH' : 'HK_EDB');
-  const regDesc = register === 'colloquial_yue'
+  const regDesc = effectiveReg === 'colloquial_yue'
     ? 'Written Cantonese (粵文 / colloquial_yue)'
     : 'Formal Standard Written Chinese (書面語 / formal_swc)';
   const stdDesc = standard === 'official'
     ? 'Official / Educational authority (HK EDB, TW MoE, PRC TGH, LSHK 正字, W3C clreq)'
     : 'Commercial Software UI style guide (natural commercial HK/TW/CN UX copy)';
+  const rationaleRule =
+    resolvedUi === 'zh-Hans'
+      ? '5. Write "rationale" concisely in Simplified Chinese (under 25 characters) explaining why the fix is needed.'
+      : resolvedUi.startsWith('zh-Hant')
+        ? '5. Write "rationale" concisely in Traditional Chinese (under 25 characters) explaining why the fix is needed.'
+        : '5. Keep "rationale" concise in English (under 18 words) explaining why the fix is needed.';
 
   return [
     'You are a strict local Chinese and Cantonese proofreading assistant.',
@@ -158,10 +244,10 @@ export function buildAuditSystemPrompt({ profile = 'zh-Hant-HK', register = 'for
     'Your task: inspect the user text for genuine contextual grammar errors, wrong homophones or characters (e.g. 在/再, 的/得/地, 發/髮, 乾/幹/干, 復/複, 做/作, 帳/賬), unnatural regional wording, or register mismatches.',
     'Rules:',
     '1. Return ONLY a JSON object {"issues": [...]}. If the text is already natural and correct, return {"issues": []}.',
-    '2. Every "found" value MUST be an exact short substring copied verbatim from the input text (1 to 18 characters).',
+    '2. Every "found" value MUST be an exact short phrase (2 to 18 characters whenever surrounding characters exist) copied verbatim from the input text so its location is unambiguous.',
     '3. Every "suggestion" MUST be a concrete replacement string different from "found".',
     '4. Do NOT alter proper nouns, domestic agency names, street names (e.g. 荷里活道), book/statute titles 《…》, or culinary names (e.g. 冰糖燉雪梨).',
-    '5. Keep "rationale" concise (under 18 words) explaining why the fix is needed.',
+    rationaleRule,
     '6. Be conservative: never invent stylistic rewrites when the original text is already correct.'
   ].join('\n');
 }
@@ -223,8 +309,10 @@ export function validateNanoFindings(rawIssues, text, options = {}, existingFind
   if (!Array.isArray(rawIssues) || !text) return [];
 
   const ignoredTerms = new Set(options.ignoredTerms || []);
+  const disabledCategories = new Set(options.disabledCategories || []);
   const profileId = options.profile || 'zh-Hant-HK';
-  const register = options.register || 'formal_swc';
+  const profileMeta = shards?.profiles_and_code?.profiles?.[profileId] || null;
+  const register = resolveEffectiveRegister(profileId, options.register, profileMeta);
   const standard = options.standard || 'ui';
 
   // Mark occupied ranges from deterministic rule findings & carve-outs
@@ -240,11 +328,7 @@ export function validateNanoFindings(rawIssues, text, options = {}, existingFind
     /《[^》]+》/g,
     /```[\s\S]*?```/g,
     /`[^`\n]+`/g,
-    /<[^>]+>/g,
-    /%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?[sdifFeEgGxXoOcpaA%]/g,
-    /\{\{[^{}\n]+\}\}/g,
-    /\{[A-Za-z0-9_., :#/-]+\}/g,
-    /https?:\/\/\S+/g
+    ...PLACEHOLDER_PATTERNS
   ];
   for (const pat of protectedPatterns) {
     for (const m of text.matchAll(pat)) {
@@ -263,6 +347,16 @@ export function validateNanoFindings(rawIssues, text, options = {}, existingFind
       }
     }
   }
+  if (shards?.orthography?.japanese_kanji_bleed?.carveouts) {
+    for (const span of shards.orthography.japanese_kanji_bleed.carveouts) {
+      if (!span) continue;
+      let p = 0;
+      while ((p = text.indexOf(span, p)) !== -1) {
+        for (let i = p; i < p + span.length; i++) blocked[i] = 1;
+        p += span.length;
+      }
+    }
+  }
 
   const results = [];
   const validCategories = new Set(['grammar', 'typo', 'word_choice', 'register', 'collocation', 'punctuation']);
@@ -278,10 +372,12 @@ export function validateNanoFindings(rawIssues, text, options = {}, existingFind
     if (!found || !suggestion || found === suggestion) continue;
     if (found.length > 24 || suggestion.length > 36) continue;
     if (ignoredTerms.has(found)) continue;
+    if (disabledCategories.has(category)) continue;
 
-    // Locate first non-blocked exact match in text
+    // Locate non-blocked exact matches in text; reject ambiguous 1-codepoint matches with multiple occurrences
+    const isSingleCodePoint = Array.from(found).length === 1;
+    const candidateIndices = [];
     let searchFrom = 0;
-    let matchedIndex = -1;
     while (true) {
       const idx = text.indexOf(found, searchFrom);
       if (idx === -1) break;
@@ -293,13 +389,15 @@ export function validateNanoFindings(rawIssues, text, options = {}, existingFind
         }
       }
       if (!overlaps) {
-        matchedIndex = idx;
-        break;
+        candidateIndices.push(idx);
+        if (!isSingleCodePoint) break;
       }
       searchFrom = idx + 1;
     }
 
-    if (matchedIndex === -1) continue;
+    if (candidateIndices.length === 0) continue;
+    if (isSingleCodePoint && candidateIndices.length > 1) continue;
+    const matchedIndex = candidateIndices[0];
 
     const end = matchedIndex + found.length;
     for (let i = matchedIndex; i < end; i++) blocked[i] = 1;
@@ -336,6 +434,8 @@ export class GeminiNanoManager {
     this.globalObj = globalObj;
     this.baseSession = null;
     this.baseSessionKey = null;
+    this._creatingPromise = null;
+    this._creatingKey = null;
   }
 
   async checkAvailability() {
@@ -361,6 +461,7 @@ export class GeminiNanoManager {
 
     if (provider.kind === 'LanguageModel') {
       const opts = {
+        ...NANO_LANGUAGE_OPTIONS,
         initialPrompts: [{ role: 'system', content: systemPrompt }],
         monitor
       };
@@ -410,6 +511,14 @@ export class GeminiNanoManager {
   }
 
   async _getWorkingSession(key, systemPrompt, signal) {
+    if (this._creatingPromise && this._creatingKey === key) {
+      try {
+        await this._creatingPromise;
+      } catch {
+        // Fall through to fresh creation attempt
+      }
+    }
+
     if (this.baseSession && this.baseSessionKey === key && typeof this.baseSession.clone === 'function') {
       try {
         const cloned = await this.baseSession.clone(signal ? { signal } : undefined);
@@ -420,9 +529,37 @@ export class GeminiNanoManager {
       }
     }
 
+    if (this._creatingPromise) {
+      try {
+        await this._creatingPromise;
+      } catch {
+        // ignore
+      }
+    }
+
     this.destroy();
-    const created = await this._createSession(systemPrompt, null, signal);
+    const createTask = this._createSession(systemPrompt, null, signal);
+    this._creatingPromise = createTask;
+    this._creatingKey = key;
+
+    let created;
+    try {
+      created = await createTask;
+    } finally {
+      if (this._creatingPromise === createTask) {
+        this._creatingPromise = null;
+        this._creatingKey = null;
+      }
+    }
+
     if (typeof created.clone === 'function') {
+      if (this.baseSession && this.baseSession !== created) {
+        try {
+          this.baseSession.destroy?.();
+        } catch {
+          // ignore
+        }
+      }
       this.baseSession = created;
       this.baseSessionKey = key;
       try {
@@ -430,6 +567,8 @@ export class GeminiNanoManager {
         return { session: cloned, ephemeral: true };
       } catch {
         // Fall through to single-use session to avoid context accumulation
+        this.baseSession = null;
+        this.baseSessionKey = null;
       }
     }
     return { session: created, ephemeral: true };
@@ -448,44 +587,90 @@ export class GeminiNanoManager {
       return { findings: [], status: avail.status, detail: avail.detail };
     }
 
-    // Cap single-pass input length to stay comfortably inside Gemini Nano's local context window
-    const clippedText = text.length > 1500 ? text.slice(0, 1500) : text;
     const profileMeta = shards?.profiles_and_code?.profiles?.[options.profile] || null;
+    const effectiveRegister = resolveEffectiveRegister(options.profile, options.register, profileMeta);
+    const resolvedUiLang = resolveUiLanguage(options.uiLanguage || 'auto');
+    const effectiveOptions = { ...options, register: effectiveRegister, uiLanguage: resolvedUiLang };
     const systemPrompt = buildAuditSystemPrompt({
       profile: options.profile,
-      register: options.register,
+      register: effectiveRegister,
       standard: options.standard,
+      uiLanguage: resolvedUiLang,
       profileMeta
     });
 
-    const key = `${options.profile}|${options.register}|${options.standard}`;
-    const { session: workingSession, ephemeral } = await this._getWorkingSession(key, systemPrompt, signal);
+    const key = `${options.profile}|${effectiveRegister}|${options.standard}|${resolvedUiLang}`;
+    const chunks = splitIntoSafeChunks(text, 1500).slice(0, MAX_AUDIT_CHUNKS);
+    const allFindings = [];
+    let chunkOffset = 0;
 
     try {
-      const userPrompt = buildAuditUserPrompt(clippedText, existingFindings);
-      let raw;
-      try {
-        raw = await workingSession.prompt(userPrompt, {
-          responseConstraint: NANO_AUDIT_SCHEMA,
-          ...(signal ? { signal } : {})
-        });
-      } catch (err) {
-        if (err?.name === 'AbortError') throw err;
-        // Fallback for Chrome builds that do not support responseConstraint
-        raw = await workingSession.prompt(userPrompt, signal ? { signal } : undefined);
+      for (const chunk of chunks) {
+        if (signal?.aborted) {
+          return { findings: [], status: 'aborted' };
+        }
+        const chunkEnd = chunkOffset + chunk.length;
+        if (!hasCJK(chunk) || chunk.trim().length < 4) {
+          chunkOffset = chunkEnd;
+          continue;
+        }
+
+        const chunkExisting = existingFindings
+          .filter((f) => f.end > chunkOffset && f.start < chunkEnd)
+          .map((f) => ({
+            ...f,
+            start: Math.max(0, f.start - chunkOffset),
+            end: Math.min(chunk.length, f.end - chunkOffset)
+          }));
+
+        const { session: workingSession, ephemeral } = await this._getWorkingSession(key, systemPrompt, signal);
+        try {
+          const userPrompt = buildAuditUserPrompt(chunk, chunkExisting);
+          let raw;
+          try {
+            raw = await workingSession.prompt(userPrompt, {
+              responseConstraint: NANO_AUDIT_SCHEMA,
+              ...(signal ? { signal } : {})
+            });
+          } catch (err) {
+            if (err?.name === 'AbortError' || signal?.aborted) throw err;
+            // Fallback for Chrome builds that do not support responseConstraint
+            raw = await workingSession.prompt(userPrompt, signal ? { signal } : undefined);
+          }
+
+          const parsed = parseNanoIssuesResponse(raw);
+          const chunkFindings = validateNanoFindings(parsed, chunk, effectiveOptions, chunkExisting, shards);
+          for (const cf of chunkFindings) {
+            const globalStart = chunkOffset + cf.start;
+            const globalEnd = chunkOffset + cf.end;
+            const { line, column } = offsetToLineCol(text, globalStart);
+            allFindings.push({
+              ...cf,
+              id: cf.id.replace(/:\d+:\d+$/, `:${globalStart}:${globalEnd}`),
+              start: globalStart,
+              end: globalEnd,
+              line,
+              column
+            });
+          }
+        } finally {
+          if (ephemeral) {
+            try {
+              workingSession.destroy?.();
+            } catch {
+              // ignore
+            }
+          }
+        }
+        chunkOffset = chunkEnd;
       }
 
-      const parsed = parseNanoIssuesResponse(raw);
-      const findings = validateNanoFindings(parsed, clippedText, options, existingFindings, shards);
-      return { findings, status: 'ok' };
-    } finally {
-      if (ephemeral) {
-        try {
-          workingSession.destroy?.();
-        } catch {
-          // ignore
-        }
+      return { findings: allFindings, status: 'ok' };
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) {
+        return { findings: [], status: 'aborted' };
       }
+      throw err;
     }
   }
 
@@ -500,23 +685,34 @@ export class GeminiNanoManager {
     }
 
     const profileMeta = shards?.profiles_and_code?.profiles?.[options.profile] || null;
+    const effectiveRegister = resolveEffectiveRegister(options.profile, options.register, profileMeta);
     const systemPrompt = [
       'You are a local Chinese & Cantonese copy editor.',
-      `Rewrite the text naturally into ${options.profile} (${profileMeta?.script || 'Hant'}, register: ${options.register}, standard: ${options.standard}).`,
+      `Rewrite the text naturally into ${options.profile} (${profileMeta?.script || 'Hant'}, register: ${effectiveRegister}, standard: ${options.standard}).`,
       'Preserve meaning, placeholders, proper nouns, street names, and 《…》 titles. Output ONLY the revised text without explanations.'
     ].join('\n');
 
-    const session = await this._createSession(systemPrompt);
-    try {
-      const result = await session.prompt(text.slice(0, 1500));
-      return { text: String(result || '').trim(), status: 'ok' };
-    } finally {
+    const chunks = splitIntoSafeChunks(text, 1500);
+    const polishedParts = [];
+    for (const chunk of chunks) {
+      if (!chunk.trim()) {
+        polishedParts.push(chunk);
+        continue;
+      }
+      const trailingNewlines = (chunk.match(/\n+$/) || [''])[0];
+      const session = await this._createSession(systemPrompt);
       try {
-        session.destroy?.();
-      } catch {
-        // ignore
+        const result = await session.prompt(chunk);
+        polishedParts.push(String(result || '').trim() + trailingNewlines);
+      } finally {
+        try {
+          session.destroy?.();
+        } catch {
+          // ignore
+        }
       }
     }
+    return { text: polishedParts.join('').trim(), status: 'ok' };
   }
 
   destroy() {

@@ -11,6 +11,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function findChromeBinary() {
+  const macCandidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium'
+  ];
+  for (const fullPath of macCandidates) {
+    if (fs.existsSync(fullPath)) return fullPath;
+  }
   for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
     try {
       execSync(`command -v ${bin}`, { stdio: 'ignore' });
@@ -193,13 +201,21 @@ test(
             popupSession,
             `(() => {
               const sel = document.getElementById('select-profile');
+              const langSel = document.getElementById('select-ui-lang');
+              if (langSel && langSel.value !== 'en') {
+                langSel.value = 'en';
+                langSel.dispatchEvent(new Event('change', { bubbles: true }));
+              }
               const nanoBadge = document.getElementById('nano-status-badge')?.textContent?.trim();
               if (!sel || sel.options.length < 7 || !nanoBadge || nanoBadge === 'Checking…') return null;
+              const activeEngineMode = document.querySelector('[data-engine-mode][aria-pressed="true"]')?.dataset?.engineMode;
               return {
                 title: document.querySelector('.brand-title')?.textContent?.trim(),
                 profileCount: sel.options.length,
                 selectedProfile: sel.value,
-                nanoBadge
+                activeEngineMode,
+                nanoBadge,
+                hasReportBtn: Boolean(document.getElementById('btn-report-issue'))
               };
             })()`
           ),
@@ -208,7 +224,39 @@ test(
       assert.equal(popupInfo.title, 'Corrector Ai');
       assert.equal(popupInfo.profileCount, 7);
       assert.equal(popupInfo.selectedProfile, 'zh-Hant-HK');
+      assert.equal(popupInfo.activeEngineMode, 'nano_only', 'Nano Only must be the default engine mode');
+      assert.equal(popupInfo.hasReportBtn, true, 'Popup should include Report Issue button');
       assert.ok(['Ready', 'Downloadable', 'Downloading…', 'Unavailable'].includes(popupInfo.nanoBadge));
+
+      // 4b. Test live Chinese UI language switching in Popup (en -> zh-Hant-HK -> zh-Hans -> en)
+      const switchedHk = await waitFor(
+        async () =>
+          cdp.evalInSession(
+            popupSession,
+            `(() => {
+              const langSel = document.getElementById('select-ui-lang');
+              if (langSel.value !== 'zh-Hant-HK') {
+                langSel.value = 'zh-Hant-HK';
+                langSel.dispatchEvent(new Event('change', { bubbles: true }));
+                return null;
+              }
+              const sub = document.getElementById('i18n-brand-sub')?.textContent;
+              return document.documentElement.lang === 'zh-Hant-HK' && sub?.includes('正字校對') ? sub : null;
+            })()`
+          ),
+        { label: 'popup UI language switch to zh-Hant-HK' }
+      );
+      assert.ok(switchedHk.includes('正字校對'));
+
+      // Switch back to English for deterministic assertions below
+      await cdp.evalInSession(
+        popupSession,
+        `(() => {
+          const langSel = document.getElementById('select-ui-lang');
+          langSel.value = 'en';
+          langSel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`
+      );
 
       // 5. Test Side Panel Workbench in Real Chrome
       const spTarget = await cdp.send('Target.createTarget', {
@@ -232,15 +280,38 @@ test(
 
       const workbenchCheck = await cdp.evalInSession(
         spSession,
-        `(() => {
-          document.getElementById('btn-load-sample').click();
+        `(async () => {
+          // Verify Nano Only is selected by default in Checker
+          const initialEngineMode = document.getElementById('chk-engine-mode')?.value;
+
+          // Exercise Guide tab -> verify Report buttons & click "Try Interactive Example in Checker"
+          document.querySelector('[data-tab="guide"]').click();
+          const guideVisible = !document.getElementById('tab-guide').hasAttribute('hidden');
+          const hasGuideReportBtns =
+            Boolean(document.getElementById('btn-guide-report-l10n')) &&
+            Boolean(document.getElementById('btn-guide-report-bug'));
+          document.getElementById('btn-try-demo-now').click();
+
+          // In Nano Only mode, deterministic rules must NOT run
+          const nanoOnlyCardCount = document.querySelectorAll('#chk-results .card').length;
+          const nanoOnlySummary = document.getElementById('chk-summary').textContent;
+
+          // Switch engine mode to 'hybrid' (Rules + Nano) and await storage sync
+          const engSel = document.getElementById('chk-engine-mode');
+          engSel.value = 'hybrid';
+          engSel.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 80));
+
           const beforeCount = document.querySelectorAll('#chk-results .card').length;
+          const checkerReportBtns = document.querySelectorAll('#chk-results [data-action="report"]').length;
           document.getElementById('btn-fix-all').click();
           const afterSummary = document.getElementById('chk-summary').textContent;
+          const undoAvailable = !document.getElementById('btn-undo-chk').hidden;
 
-          // Localizer tab
+          // Localizer tab (all 7 profiles)
           document.getElementById('btn-loc-sample').click();
           const localeCards = document.querySelectorAll('#loc-outputs .locale-card').length;
+          const localeReportBtns = document.querySelectorAll('#loc-outputs [data-action="report-l10n"]').length;
           const carveoutText = document.getElementById('loc-carveouts').textContent;
 
           // Glossary tab
@@ -248,15 +319,40 @@ test(
           glossInput.value = 'ASEAN';
           glossInput.dispatchEvent(new Event('input', { bubbles: true }));
           const glossText = document.getElementById('gloss-results').textContent;
+          const glossReportBtns = document.querySelectorAll('#gloss-results [data-action="report-gloss"]').length;
 
-          return { beforeCount, afterSummary, localeCards, carveoutText, glossText };
+          return {
+            initialEngineMode,
+            nanoOnlyCardCount,
+            nanoOnlySummary,
+            guideVisible,
+            hasGuideReportBtns,
+            beforeCount,
+            checkerReportBtns,
+            afterSummary,
+            undoAvailable,
+            localeCards,
+            localeReportBtns,
+            carveoutText,
+            glossText,
+            glossReportBtns
+          };
         })()`
       );
-      assert.ok(workbenchCheck.beforeCount >= 5, 'Sample should flag multiple defects');
+      assert.equal(workbenchCheck.initialEngineMode, 'nano_only', 'Side Panel Checker should default to nano_only');
+      assert.equal(workbenchCheck.nanoOnlyCardCount, 0, 'Nano Only mode must skip deterministic rules');
+      assert.ok(workbenchCheck.nanoOnlySummary.includes('Nano Only'), `Expected Nano Only prompt, got ${workbenchCheck.nanoOnlySummary}`);
+      assert.equal(workbenchCheck.guideVisible, true, 'Guide tab should render cleanly');
+      assert.equal(workbenchCheck.hasGuideReportBtns, true, 'Guide tab should include report issue buttons');
+      assert.ok(workbenchCheck.beforeCount >= 5, 'Hybrid mode should flag multiple rule defects');
+      assert.equal(workbenchCheck.checkerReportBtns, workbenchCheck.beforeCount, 'Each finding card should have a Report button');
       assert.ok(workbenchCheck.afterSummary.includes('Clean'), `Expected clean summary, got ${workbenchCheck.afterSummary}`);
-      assert.equal(workbenchCheck.localeCards, 6);
+      assert.equal(workbenchCheck.undoAvailable, true, 'Undo button should appear after Fix All');
+      assert.equal(workbenchCheck.localeCards, 7, 'Localizer should output all 7 regional profiles');
+      assert.equal(workbenchCheck.localeReportBtns, 7, 'Each localizer card should have a Report button');
       assert.ok(workbenchCheck.carveoutText.includes('中環荷里活道'));
       assert.ok(workbenchCheck.glossText.includes('亚细安') && workbenchCheck.glossText.includes('東協'));
+      assert.ok(workbenchCheck.glossReportBtns >= 1, 'Glossary entries should have Report buttons');
 
       // Simulate right-click context menu selection while on Glossary tab -> should auto-switch to Checker tab!
       await cdp.evalInSession(
@@ -368,12 +464,16 @@ test(
 
           const sr = document.getElementById('corrector-ai-shadow-host').shadowRoot;
           sr.querySelector('.zh-pill').click();
+          const inpageReportCount = sr.querySelectorAll('[data-action="report"]').length;
+          const hasInpageGeneralReport = Boolean(sr.querySelector('[data-action="report-general"]'));
           const fixAllBtn = sr.querySelector('.zh-btn-primary');
           fixAllBtn.click();
-          return { value: inp.value, inputEvents };
+          return { value: inp.value, inputEvents, inpageReportCount, hasInpageGeneralReport };
         })()`
       );
       assert.ok(inputFixed.inputEvents >= 1, 'Expected native input event on replacement');
+      assert.ok(inputFixed.inpageReportCount >= 1, 'In-page issue cards should include Report buttons');
+      assert.equal(inputFixed.hasInpageGeneralReport, true, 'In-page popover footer should include Report Issue button');
       assert.equal(
         inputFixed.value,
         '請確認訂單確認及含稅價格式' === inputFixed.value

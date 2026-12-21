@@ -1,0 +1,24 @@
+name: Feature or Rule Request
+description: Suggest a new orthography rule, regional glossary entry, carve-out, or extension feature.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the feature, rule, or glossary term you would like to see added.
+    validations:
+      required: true
+
+  - type: textarea
+    id: examples
+    attributes:
+      label: Examples / Use Cases
+      description: Provide concrete Chinese/Cantonese examples or screenshots showing how it should work.
+
+  - type: textarea
+    id: references
+    attributes:
+      label: References (optional)
+      description: Links to HK EDB, TW MoE, LSHK Jyutping, PRC TGH, Singapore/Malaysia standards, or style guides.

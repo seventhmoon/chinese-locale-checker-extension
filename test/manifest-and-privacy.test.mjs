@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,18 +127,56 @@ test('icons and Chrome Web Store promo assets match exact dimensions and RGB col
     assert.equal(hdr.height, size);
   }
 
-  const expectedPromos = [
-    ['promo/promo-small.png', 440, 280],
-    ['promo/promo-marquee.png', 1400, 560],
-    ['promo/screenshot-1-inline-checker.png', 1280, 800],
-    ['promo/screenshot-2-popup-gemini-nano.png', 1280, 800],
-    ['promo/screenshot-3-sidepanel-workbench.png', 1280, 800]
+  const basePromos = [
+    ['promo-small.png', 440, 280],
+    ['promo-marquee.png', 1400, 560],
+    ['screenshot-1-inline-checker.png', 1280, 800],
+    ['screenshot-2-popup-gemini-nano.png', 1280, 800],
+    ['screenshot-3-sidepanel-workbench.png', 1280, 800],
+    ['screenshot-4-how-to-use-guide.png', 1280, 800]
   ];
+  const expectedPromos = [];
+  for (const prefix of ['promo', 'promo/zh_TW', 'promo/zh_CN']) {
+    for (const [file, w, h] of basePromos) {
+      expectedPromos.push([`${prefix}/${file}`, w, h]);
+    }
+  }
   for (const [relPath, w, h] of expectedPromos) {
     const hdr = readPngHeader(path.join(REPO_ROOT, relPath));
     assert.equal(hdr.width, w, `${relPath} width must be ${w}`);
     assert.equal(hdr.height, h, `${relPath} height must be ${h}`);
     assert.equal(hdr.colorType, 2, `${relPath} must be 24-bit RGB without alpha channel (colorType=2)`);
+  }
+});
+
+test('release ZIP archive builds cleanly and excludes all dev, doc, and OS metadata files', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'manifest.json'), 'utf8'));
+  execFileSync('bash', [path.join(REPO_ROOT, 'scripts/package.sh')], { cwd: REPO_ROOT, stdio: 'pipe' });
+
+  const zipPath = path.join(REPO_ROOT, 'dist', `corrector-ai-v${manifest.version}.zip`);
+  assert.ok(fs.existsSync(zipPath), `Expected release archive at ${zipPath}`);
+
+  const stat = fs.statSync(zipPath);
+  assert.ok(stat.size > 0 && stat.size < 10 * 1024 * 1024, 'Release ZIP must be non-empty and under 10 MB');
+
+  const listing = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  assert.ok(listing.includes('manifest.json'), 'ZIP must contain manifest.json at root');
+  assert.ok(listing.includes('_locales/en/messages.json'), 'ZIP must contain default locale messages');
+
+  const forbiddenPrefixes = ['.git/', 'node_modules/', 'test/', 'demo/', 'promo/', 'scripts/', 'dist/', '__MACOSX/'];
+  const forbiddenExact = new Set(['CHROMEWEBSTORE.md', 'README.md', 'PRIVACY.md', 'package.json', 'package-lock.json', '.gitignore']);
+
+  for (const entry of listing) {
+    assert.equal(forbiddenExact.has(entry), false, `Forbidden file packaged in ZIP: ${entry}`);
+    for (const prefix of forbiddenPrefixes) {
+      assert.equal(entry.startsWith(prefix), false, `Forbidden directory packaged in ZIP: ${entry}`);
+    }
+    assert.equal(entry.endsWith('.DS_Store'), false, `macOS .DS_Store packaged in ZIP: ${entry}`);
+    assert.equal(entry.endsWith('.map'), false, `Source map packaged in ZIP: ${entry}`);
   }
 });
 

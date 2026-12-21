@@ -2,131 +2,179 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Corrector Ai — Local Chinese &amp; Cantonese Checker</title>
+  <title>Corrector Ai — Chinese &amp; Cantonese Checker</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
   <header class="header">
     <div class="brand">
-      <div class="brand-mark" lang="zh-Hant-HK">正</div>
+      <div class="brand-mark" lang="zh-Hant-HK" aria-hidden="true">正</div>
       <div>
-        <div class="brand-title">Corrector Ai</div>
+        <h1 class="brand-title">Corrector Ai</h1>
         <div class="brand-sub">
-          <span class="local-pill">🔒 100% Local</span>
-          <span>Chinese &amp; Cantonese</span>
+          <span class="local-pill" id="i18n-local-badge">🔒 100% Local</span>
+          <span id="i18n-brand-sub">Chinese &amp; Cantonese</span>
         </div>
       </div>
     </div>
-    <label class="switch" title="Enable or disable Corrector Ai globally">
-      <input type="checkbox" id="toggle-enabled" />
-      <span class="slider"></span>
-    </label>
+
+    <div class="header-controls">
+      <select id="select-ui-lang" class="lang-select" aria-label="Interface language"></select>
+      <label class="switch" for="toggle-enabled">
+        <input type="checkbox" role="switch" id="toggle-enabled" aria-label="Enable Corrector Ai globally" />
+        <span class="slider"></span>
+      </label>
+    </div>
   </header>
 
   <main class="main">
+    <!-- Active Site / Restricted Page Notice -->
     <section class="card" id="site-card">
-      <div class="row site-row">
-        <div>
-          <div style="font-size:11px;color:#64748b;">Current site</div>
+      <div class="row site-row" id="site-normal-row">
+        <div class="site-meta">
+          <div class="site-caption">
+            <span id="i18n-current-site">Current site</span>
+            <span class="site-status-pill" id="site-status-pill">Active</span>
+          </div>
           <div class="site-host" id="site-host">—</div>
         </div>
         <button type="button" class="btn" id="btn-toggle-site">Pause on site</button>
       </div>
+      <div class="restricted-notice" id="site-restricted-row" hidden>
+        <div class="restricted-title" id="i18n-restricted-title">Inline checking unavailable on this page</div>
+        <p class="restricted-hint" id="i18n-restricted-hint">
+          Chrome blocks extensions inside browser settings &amp; Web Store pages. Use the Workbench below to check text anytime.
+        </p>
+      </div>
     </section>
 
+    <!-- 4-Axis Locale & Orthography Standard -->
     <section class="card">
-      <h2 class="section-label">Locale &amp; Orthography Standard</h2>
+      <div class="section-label" id="i18n-sec-locale">Locale &amp; Orthography Standard</div>
 
       <div class="field-group">
-        <label class="field-label" for="select-profile">Target BCP-47 Profile</label>
+        <label class="field-label" for="select-profile" id="i18n-lbl-profile">Target Regional Profile</label>
         <select id="select-profile"></select>
       </div>
 
       <div class="field-group">
-        <span class="field-label">Normative Standard</span>
-        <div class="segmented" role="group" aria-label="Normative standard">
-          <button type="button" class="seg-btn" data-standard="ui">UI / Commercial</button>
-          <button type="button" class="seg-btn" data-standard="official">Official / EDB / MoE</button>
+        <span class="field-label" id="i18n-lbl-standard">Normative Standard</span>
+        <div class="segmented" role="group" aria-labelledby="i18n-lbl-standard">
+          <button type="button" class="seg-btn" data-standard="ui" id="btn-std-ui" aria-pressed="true">UI / Commercial</button>
+          <button type="button" class="seg-btn" data-standard="official" id="btn-std-official" aria-pressed="false">Official / EDB / MoE</button>
         </div>
+        <div class="std-hint" id="std-hint-text"></div>
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="select-register">Written Register</label>
+        <label class="field-label" for="select-register" id="i18n-lbl-register">Written Register</label>
         <select id="select-register">
-          <option value="auto">Auto (from target profile)</option>
-          <option value="formal_swc">Formal Standard Written Chinese (書面語)</option>
-          <option value="colloquial_yue">Written Cantonese (粵文 / colloquial_yue)</option>
+          <option value="auto" id="opt-reg-auto">Auto (match target profile)</option>
+          <option value="formal_swc" id="opt-reg-formal">Formal Written Chinese (書面語)</option>
+          <option value="colloquial_yue" id="opt-reg-yue">Written Cantonese (粵文)</option>
         </select>
       </div>
     </section>
 
+    <!-- On-Device Gemini Nano AI -->
     <section class="card card-nano">
       <div class="section-label">
-        <span>✦ On-Device Gemini Nano AI</span>
+        <span id="i18n-sec-nano">✦ On-Device Gemini Nano AI</span>
         <span id="nano-status-badge" class="status-badge status-unavailable">Checking…</span>
       </div>
 
-      <div class="row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">Use Local Gemini Nano</div>
-          <div style="font-size:11px;color:#64748b;">Contextual grammar &amp; disambiguation on-device</div>
+      <div class="field-group">
+        <span class="field-label" id="i18n-lbl-engine-mode">Checking Engine</span>
+        <div class="segmented segmented-3" role="group" aria-labelledby="i18n-lbl-engine-mode">
+          <button type="button" class="seg-btn seg-btn-nano-accent" data-engine-mode="nano_only" id="btn-engine-nano-only" aria-pressed="true">Nano Only</button>
+          <button type="button" class="seg-btn seg-btn-nano-accent" data-engine-mode="hybrid" id="btn-engine-hybrid" aria-pressed="false">Rules + Nano</button>
+          <button type="button" class="seg-btn" data-engine-mode="rules" id="btn-engine-rules" aria-pressed="false">Rules Only</button>
         </div>
-        <label class="switch switch-nano" title="Enable local Chrome Gemini Nano AI">
-          <input type="checkbox" id="toggle-nano" />
-          <span class="slider"></span>
-        </label>
+        <div class="toggle-sub" id="i18n-use-nano-sub">Contextual grammar &amp; homophones on-device</div>
       </div>
+
+      <div class="nano-only-warn" id="nano-only-warn" hidden></div>
 
       <p class="nano-detail" id="nano-detail">Checking Chrome Built-in AI availability…</p>
 
       <div class="progress-wrap" id="nano-progress-wrap">
         <div class="progress-bar"><div class="progress-fill" id="nano-progress-fill"></div></div>
-        <div style="font-size:11px;color:#6d28d9;margin-top:3px;" id="nano-progress-text">Downloading model: 0%</div>
+        <div class="progress-label" id="nano-progress-text">Downloading model: 0%</div>
       </div>
 
       <div class="nano-actions" id="nano-actions">
-        <button type="button" class="btn btn-nano" id="btn-prepare-nano" style="display:none;">Download / Prepare Model</button>
+        <button type="button" class="btn btn-nano" id="btn-prepare-nano" hidden>Download / Prepare Model</button>
         <button type="button" class="btn" id="btn-recheck-nano">Re-check Status</button>
       </div>
 
       <div class="field-group" style="margin-top:9px;" id="nano-mode-group">
-        <span class="field-label">Gemini Nano Trigger</span>
-        <div class="segmented" role="group" aria-label="Gemini Nano trigger mode">
-          <button type="button" class="seg-btn" data-nano-mode="auto">Auto (after pause)</button>
-          <button type="button" class="seg-btn" data-nano-mode="manual">Manual (✦ button)</button>
+        <span class="field-label" id="i18n-lbl-nano-trigger">Gemini Nano Trigger</span>
+        <div class="segmented" role="group" aria-labelledby="i18n-lbl-nano-trigger">
+          <button type="button" class="seg-btn" data-nano-mode="auto" id="btn-nano-auto" aria-pressed="true">Auto (after pause)</button>
+          <button type="button" class="seg-btn" data-nano-mode="manual" id="btn-nano-manual" aria-pressed="false">Manual (✦ button)</button>
         </div>
       </div>
     </section>
 
+    <!-- Secondary Collapsible: Display & Rule Categories -->
     <section class="card">
-      <details>
-        <summary>Display &amp; Rule Categories</summary>
-        <div style="margin-top:8px;">
+      <details id="details-categories">
+        <summary>
+          <span class="summary-left" id="i18n-sec-cats">Display &amp; Rule Categories</span>
+          <span class="summary-count" id="cats-active-badge">13/13 on</span>
+        </summary>
+        <div class="details-body">
           <div class="row">
-            <span style="font-size:12px;">Show inline underlines in text fields</span>
-            <label class="switch">
-              <input type="checkbox" id="toggle-underlines" />
+            <label class="inline-toggle-label" for="toggle-underlines" id="i18n-show-ul">Show inline underlines in text fields</label>
+            <label class="switch" for="toggle-underlines">
+              <input type="checkbox" role="switch" id="toggle-underlines" aria-labelledby="i18n-show-ul" />
               <span class="slider"></span>
             </label>
           </div>
           <div class="row">
-            <span style="font-size:12px;">Show context-dependent advisories</span>
-            <label class="switch">
-              <input type="checkbox" id="toggle-advisories" />
+            <label class="inline-toggle-label" for="toggle-advisories" id="i18n-show-adv">Show context-dependent advisories</label>
+            <label class="switch" for="toggle-advisories">
+              <input type="checkbox" role="switch" id="toggle-advisories" aria-labelledby="i18n-show-adv" />
               <span class="slider"></span>
             </label>
+          </div>
+          <div class="cats-toolbar">
+            <button type="button" class="text-btn" id="btn-enable-all-cats">Enable All</button>
           </div>
           <div class="categories-list" id="categories-list"></div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Secondary Collapsible: Quick Start How to Use -->
+    <section class="card card-guide">
+      <details id="details-quick-guide">
+        <summary>
+          <span class="summary-left" id="i18n-quick-guide-title">Quick Start — How to Use</span>
+        </summary>
+        <div class="details-body quick-guide-body">
+          <p class="guide-step" id="i18n-quick-step1">1. Click into any webpage text box and type Chinese or Cantonese.</p>
+          <p class="guide-step" id="i18n-quick-step2">2. Hover or click red/amber/violet underlines (or the corner 正 pill) for 1-click fixes.</p>
+          <p class="guide-step" id="i18n-quick-step3">3. Select text &amp; right-click to inspect or localize in the Side Panel Workbench.</p>
+          <button type="button" class="text-btn" id="btn-open-full-guide">Open Full Guide &amp; Examples →</button>
         </div>
       </details>
     </section>
   </main>
 
   <footer class="footer">
-    <button type="button" class="btn btn-primary btn-block" id="btn-open-workbench">
-      Open Workbench (Playground, Localizer &amp; Glossary)
-    </button>
-    <div class="privacy-foot">Zero cloud APIs • Zero telemetry • All text stays on your device</div>
+    <div class="footer-actions">
+      <button type="button" class="btn btn-primary footer-main-btn" id="btn-open-workbench">
+        Open Workbench (Checker, Localizer &amp; Glossary)
+      </button>
+      <button type="button" class="btn footer-help-btn" id="btn-open-guide-btn">
+        ? How to Use
+      </button>
+    </div>
+    <div class="footer-meta">
+      <span class="privacy-foot" id="i18n-privacy-foot">Zero cloud APIs • Zero telemetry • All text stays on your device</span>
+      <button type="button" class="text-btn footer-report-btn" id="btn-report-issue">Report Issue</button>
+    </div>
   </footer>
 
   <script type="module" src="popup.js"></script>

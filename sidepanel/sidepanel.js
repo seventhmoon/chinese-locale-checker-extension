@@ -1,4 +1,9 @@
-import { SUPPORTED_PROFILES, loadSettings, saveSettings } from '../core/settings.js';
+import {
+  SUPPORTED_PROFILES,
+  loadSettings,
+  saveSettings,
+  resolveEngineMode
+} from '../core/settings.js';
 import {
   auditText,
   localizeText,
@@ -9,23 +14,81 @@ import {
 } from '../core/zh-audit-engine.js';
 import { loadBundledShards } from '../core/shards-loader.js';
 import { GeminiNanoManager, getPromptApiProvider } from '../core/nano-client.js';
+import {
+  UI_LANGUAGE_OPTIONS,
+  resolveUiLanguage,
+  getHtmlLangTag,
+  getDict,
+  fmt
+} from '../core/i18n.js';
+import {
+  buildFalsePositiveIssueUrl,
+  buildL10nMistakeIssueUrl,
+  buildGeneralIssueUrl,
+  openIssueUrl
+} from '../core/issue-report.js';
 
 const nanoLocal = new GeminiNanoManager(globalThis);
+
+const SAMPLE_PRESETS = {
+  hk: {
+    profile: 'zh-Hant-HK',
+    standard: 'ui',
+    text: '請在系統帳戶群組完成身份驗證，並確認注文確認及税込価格。截止今日必需完成注冊，請稍後！載入中……'
+  },
+  yue: {
+    profile: 'yue-Hant-HK',
+    standard: 'official',
+    text: '我宜家番工好攰，今晚返黎想早抖訓覺，唔該曬俾啲意見我試吓咁樣寫啱唔啱！'
+  },
+  tw: {
+    profile: 'zh-Hant-TW',
+    standard: 'official',
+    text: '請在系統賬戶完成身份驗證，並下載最新軟件更新年度計劃，徹底清理內存與緩存。'
+  },
+  cn: {
+    profile: 'zh-Hans-CN',
+    standard: 'ui',
+    text: '欢迎您们立即登陆系统，查看私隐政策并确认注文確認与税込价格，截至日期前必需提交……'
+  }
+};
+
+const ALL_TARGET_PROFILES = [
+  'zh-Hant-HK',
+  'yue-Hant-HK',
+  'zh-Hant-MO',
+  'zh-Hant-TW',
+  'zh-Hans-CN',
+  'zh-Hans-SG',
+  'zh-Hans-MY'
+];
 
 let shards = null;
 let settings = null;
 let lastRuleFindings = [];
 let lastNanoFindings = [];
+let lastNanoCheckedInput = null;
+let wbNanoAbort = null;
+let wbNanoAutoTimer = null;
+let dismissedCheckerKeys = new Set();
+let undoSnapshot = null;
+let lastLocalizationResult = null;
 
 // DOM refs
+const spUiLang = document.getElementById('sp-ui-lang');
+const tablistEl = document.getElementById('wb-tablist');
 const chkProfile = document.getElementById('chk-profile');
 const chkStandard = document.getElementById('chk-standard');
+const chkEngineMode = document.getElementById('chk-engine-mode');
+const selectSamplePreset = document.getElementById('select-sample-preset');
 const chkInput = document.getElementById('chk-input');
 const btnFixAll = document.getElementById('btn-fix-all');
 const btnNanoCheck = document.getElementById('btn-nano-check');
 const btnNanoPolish = document.getElementById('btn-nano-polish');
+const btnUndoChk = document.getElementById('btn-undo-chk');
 const btnLoadSample = document.getElementById('btn-load-sample');
 const btnCopyChk = document.getElementById('btn-copy-chk');
+const btnClearChk = document.getElementById('btn-clear-chk');
 const chkSummary = document.getElementById('chk-summary');
 const chkNanoStatus = document.getElementById('chk-nano-status');
 const chkResults = document.getElementById('chk-results');
@@ -34,16 +97,27 @@ const locStandard = document.getElementById('loc-standard');
 const locInput = document.getElementById('loc-input');
 const btnLocSample = document.getElementById('btn-loc-sample');
 const btnRunLocalize = document.getElementById('btn-run-localize');
+const btnCopyAllLoc = document.getElementById('btn-copy-all-loc');
 const locCarveouts = document.getElementById('loc-carveouts');
 const locOutputs = document.getElementById('loc-outputs');
 
 const glossQuery = document.getElementById('gloss-query');
 const glossStandard = document.getElementById('gloss-standard');
+const glossSummary = document.getElementById('gloss-summary');
 const glossResults = document.getElementById('gloss-results');
 
 const dictInput = document.getElementById('dict-input');
 const btnDictAdd = document.getElementById('btn-dict-add');
+const btnDictClear = document.getElementById('btn-dict-clear');
 const dictList = document.getElementById('dict-list');
+
+const btnTryDemoNow = document.getElementById('btn-try-demo-now');
+const btnGuideReportL10n = document.getElementById('btn-guide-report-l10n');
+const btnGuideReportBug = document.getElementById('btn-guide-report-bug');
+
+function currentDict() {
+  return getDict(settings?.uiLanguage || 'auto');
+}
 
 function escapeHtml(str) {
   return String(str || '')
@@ -53,56 +127,273 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function setupTabs() {
+async function copyTextSafely(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function makeDismissKey(f) {
+  return `${f.rule_id}:${f.found}`;
+}
+
+function saveUndoSnapshot(text) {
+  undoSnapshot = text;
+  btnUndoChk.hidden = undoSnapshot === null;
+}
+
+function clearUndoSnapshot() {
+  undoSnapshot = null;
+  btnUndoChk.hidden = true;
+}
+
+function activateTab(tabName, { moveFocus = false } = {}) {
+  const validTabs = new Set(['checker', 'localizer', 'glossary', 'dictionary', 'guide']);
+  const target = validTabs.has(tabName) ? tabName : 'checker';
+
   document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const selected = btn.dataset.tab === target;
+    btn.classList.toggle('active', selected);
+    btn.setAttribute('aria-selected', String(selected));
+    if (selected && moveFocus) {
+      btn.focus();
+      btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    const active = panel.id === `tab-${target}`;
+    panel.classList.toggle('active', active);
+    if (active) {
+      panel.removeAttribute('hidden');
+    } else {
+      panel.setAttribute('hidden', 'until-found');
+    }
+  });
+}
+
+function setupTabs() {
+  const tabs = [...document.querySelectorAll('.tab-btn')];
+  tabs.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const target = btn.dataset.tab;
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.tab-panel').forEach((p) => {
-        p.classList.toggle('active', p.id === `tab-${target}`);
-      });
+      activateTab(btn.dataset.tab);
+    });
+  });
+
+  // WAI-ARIA Tablist ArrowLeft / ArrowRight / Home / End keyboard navigation (selection follows focus)
+  tablistEl.addEventListener('keydown', (e) => {
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx === -1) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx !== -1) {
+      e.preventDefault();
+      activateTab(tabs[nextIdx].dataset.tab, { moveFocus: true });
+    }
+  });
+
+  // Sync tab selection when browser Find-in-Page reveals a hidden="until-found" panel
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.addEventListener('beforematch', () => {
+      const tabName = panel.id.replace(/^tab-/, '');
+      activateTab(tabName);
     });
   });
 }
 
+function populateUiLangSelector(dict) {
+  spUiLang.innerHTML = '';
+  for (const opt of UI_LANGUAGE_OPTIONS) {
+    const o = document.createElement('option');
+    o.value = opt.id;
+    o.textContent = opt.id === 'auto' ? dict.langAutoLabel : opt.label;
+    spUiLang.appendChild(o);
+  }
+  spUiLang.value = settings?.uiLanguage || 'auto';
+}
+
+function populateProfileSelector(dict) {
+  const prev = chkProfile.value || settings?.profile || 'zh-Hant-HK';
+  chkProfile.innerHTML = '';
+  for (const p of SUPPORTED_PROFILES) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = dict.profiles?.[p.id] || p.label;
+    chkProfile.appendChild(opt);
+  }
+  chkProfile.value = prev;
+}
+
+function applyUiLocalization() {
+  const dict = currentDict();
+  const resolved = resolveUiLanguage(settings?.uiLanguage || 'auto');
+  document.documentElement.lang = getHtmlLangTag(resolved);
+
+  populateUiLangSelector(dict);
+  populateProfileSelector(dict);
+
+  spUiLang.setAttribute('aria-label', dict.uiLangAria);
+  document.getElementById('i18n-wb-title').textContent = dict.workbenchTitle;
+  document.getElementById('i18n-wb-badge').textContent = dict.localBadge;
+
+  document.getElementById('tab-btn-checker').textContent = dict.tabChecker;
+  document.getElementById('tab-btn-localizer').textContent = dict.tabLocalizer;
+  document.getElementById('tab-btn-glossary').textContent = dict.tabGlossary;
+  document.getElementById('tab-btn-dictionary').textContent = dict.tabDictionary;
+  document.getElementById('tab-btn-guide').textContent = dict.tabGuide;
+
+  document.getElementById('opt-chk-ui').textContent = dict.stdUi;
+  document.getElementById('opt-chk-official').textContent = dict.stdOfficial;
+  chkEngineMode.setAttribute('aria-label', dict.labelEngineMode);
+  document.getElementById('opt-chk-eng-nano').textContent = dict.engineNanoOnly;
+  document.getElementById('opt-chk-eng-hybrid').textContent = dict.engineHybrid;
+  document.getElementById('opt-chk-eng-rules').textContent = dict.engineRules;
+  document.getElementById('opt-sample-hk').textContent = dict.sampleHk;
+  document.getElementById('opt-sample-yue').textContent = dict.sampleYue;
+  document.getElementById('opt-sample-tw').textContent = dict.sampleTw;
+  document.getElementById('opt-sample-cn').textContent = dict.sampleCn;
+  btnLoadSample.textContent = dict.btnSample;
+  chkInput.placeholder = dict.chkPlaceholder;
+  btnNanoCheck.textContent = dict.btnNanoCheck;
+  btnNanoPolish.textContent = dict.btnNanoPolish;
+  btnUndoChk.textContent = dict.btnUndo;
+  btnCopyChk.textContent = dict.btnCopy;
+  btnClearChk.textContent = dict.btnClear;
+
+  document.getElementById('opt-loc-ui').textContent = dict.stdUi;
+  document.getElementById('opt-loc-official').textContent = dict.stdOfficial;
+  btnLocSample.textContent = dict.btnLocSample;
+  locInput.placeholder = dict.locPlaceholder;
+  btnRunLocalize.textContent = dict.btnRunLocalize;
+  btnCopyAllLoc.textContent = dict.btnCopyAllMd;
+
+  glossQuery.placeholder = dict.glossPlaceholder;
+  document.getElementById('opt-gloss-official').textContent = dict.stdOfficial;
+  document.getElementById('opt-gloss-ui').textContent = dict.stdUi;
+
+  document.getElementById('i18n-dict-title').textContent = dict.dictTitle;
+  document.getElementById('i18n-dict-sub').textContent = dict.dictSub;
+  dictInput.placeholder = dict.dictPlaceholder;
+  btnDictAdd.textContent = dict.btnAdd;
+  btnDictClear.textContent = dict.btnClearAll;
+
+  // Guide Tab
+  document.getElementById('i18n-guide-hero-title').textContent = dict.guideHeroTitle;
+  document.getElementById('i18n-guide-hero-sub').textContent = dict.guideHeroSub;
+  btnTryDemoNow.textContent = dict.btnTryDemoNow;
+  document.getElementById('i18n-guide-s1-title').textContent = dict.guideSec1Title;
+  document.getElementById('i18n-guide-s1-b1').textContent = dict.guideSec1Body1;
+  document.getElementById('i18n-legend-red').textContent = dict.guideLegendRed;
+  document.getElementById('i18n-legend-amber').textContent = dict.guideLegendAmber;
+  document.getElementById('i18n-legend-violet').textContent = dict.guideLegendViolet;
+  document.getElementById('i18n-guide-s1-b2').textContent = dict.guideSec1Body2;
+  document.getElementById('i18n-guide-s2-title').textContent = dict.guideSec2Title;
+  document.getElementById('i18n-guide-s2-body').textContent = dict.guideSec2Body;
+  document.getElementById('i18n-guide-s3-title').textContent = dict.guideSec3Title;
+  document.getElementById('i18n-guide-s3-body').textContent = dict.guideSec3Body;
+  document.getElementById('i18n-guide-s4-title').textContent = dict.guideSec4Title;
+  document.getElementById('i18n-guide-s4-body').textContent = dict.guideSec4Body;
+  document.getElementById('i18n-flag-s1').textContent = dict.guideFlagStep1;
+  document.getElementById('i18n-flag-s2').textContent = dict.guideFlagStep2;
+  document.getElementById('i18n-flag-s3').textContent = dict.guideFlagStep3;
+  document.querySelectorAll('.code-copy-btn .copy-tag').forEach((el) => {
+    el.textContent = dict.btnCopy;
+  });
+  document.getElementById('i18n-guide-s5-title').textContent = dict.guideSec5Title;
+  document.getElementById('i18n-guide-s5-body').textContent = dict.guideSec5Body;
+  document.getElementById('i18n-guide-s6-title').textContent = dict.guideSec6Title;
+  document.getElementById('i18n-guide-s6-body').textContent = dict.guideSec6Body;
+  btnGuideReportL10n.textContent = dict.btnReportL10nGeneral;
+  btnGuideReportBug.textContent = dict.btnReportBugGeneral;
+}
+
 function runCheckerAudit() {
+  const dict = currentDict();
   const text = chkInput.value;
   if (!text.trim()) {
     lastRuleFindings = [];
     lastNanoFindings = [];
-    chkSummary.textContent = 'Enter Chinese or Cantonese text to inspect.';
+    lastNanoCheckedInput = null;
+    chkSummary.textContent = dict.chkEmptyPrompt;
     btnFixAll.disabled = true;
+    btnFixAll.textContent = dict.btnFixAll;
     chkResults.innerHTML = '';
     return;
   }
 
-  lastRuleFindings = auditText(
-    text,
-    {
-      ...settings,
-      profile: chkProfile.value,
-      standard: chkStandard.value
-    },
-    shards
-  );
+  if (chkEngineMode.value === 'nano_only') {
+    lastRuleFindings = [];
+  } else {
+    lastRuleFindings = auditText(
+      text,
+      {
+        ...settings,
+        profile: chkProfile.value,
+        standard: chkStandard.value
+      },
+      shards
+    );
+  }
   renderCheckerResults();
 }
 
 function renderCheckerResults() {
-  const all = [...lastRuleFindings, ...lastNanoFindings].sort((a, b) => a.start - b.start);
+  const dict = currentDict();
+  const ignoredSet = new Set(settings?.ignoredTerms || []);
+  const all = [...lastRuleFindings, ...lastNanoFindings]
+    .filter(
+      (f) =>
+        !ignoredSet.has(f.found) &&
+        !dismissedCheckerKeys.has(f.id) &&
+        !dismissedCheckerKeys.has(makeDismissKey(f))
+    )
+    .sort((a, b) => a.start - b.start);
+
   const certainCount = all.filter((f) => f.confidence === 'CERTAIN').length;
   const advisoryCount = all.length - certainCount;
+  const charCount = Array.from(chkInput.value.trim()).length;
 
   btnFixAll.disabled = certainCount === 0;
-  btnFixAll.textContent = certainCount > 0 ? `Fix All Certain (${certainCount})` : 'Fix All Certain';
+  btnFixAll.textContent =
+    certainCount > 0 ? fmt(dict.btnFixAllCount, { n: certainCount }) : dict.btnFixAll;
 
   if (all.length === 0) {
-    chkSummary.textContent = `✓ Clean for ${chkProfile.value} (${chkStandard.value})`;
-    chkResults.innerHTML = `<div class="empty-state">No issues detected for <strong>${escapeHtml(chkProfile.value)}</strong>.</div>`;
+    if (chkEngineMode.value === 'nano_only' && lastNanoCheckedInput !== chkInput.value) {
+      chkSummary.textContent = dict.chkNanoOnlyPrompt;
+      chkResults.innerHTML = `
+        <div class="empty-state">
+          <div style="margin-bottom:8px;">${escapeHtml(dict.chkNanoOnlyPrompt)}</div>
+          <button type="button" class="btn" id="btn-empty-switch-hybrid">${escapeHtml(
+            dict.btnSwitchToRules
+          )}</button>
+        </div>
+      `;
+      document.getElementById('btn-empty-switch-hybrid')?.addEventListener('click', async () => {
+        chkEngineMode.value = 'hybrid';
+        settings = await saveSettings({ engineMode: 'hybrid' });
+        runCheckerAudit();
+      });
+      return;
+    }
+    const stdName = chkStandard.value === 'ui' ? dict.stdUi : dict.stdOfficial;
+    chkSummary.textContent = fmt(dict.chkCleanFmt, { profile: chkProfile.value, std: stdName });
+    chkResults.innerHTML = `<div class="empty-state">${escapeHtml(
+      fmt(dict.chkNoIssuesFmt, { profile: chkProfile.value })
+    )}</div>`;
     return;
   }
 
-  chkSummary.textContent = `${certainCount} certain • ${advisoryCount} advisory/AI`;
+  chkSummary.textContent = fmt(dict.chkSummaryFmt, {
+    certain: certainCount,
+    advisory: advisoryCount,
+    chars: charCount
+  });
   chkResults.innerHTML = '';
 
   for (const f of all) {
@@ -116,12 +407,17 @@ function renderCheckerResults() {
           ? 'pill pill-certain'
           : 'pill pill-advisory';
     const pillText =
-      f.source === 'gemini-nano' ? '✦ Gemini Nano' : f.confidence === 'CERTAIN' ? 'Certain' : 'Advisory';
+      f.source === 'gemini-nano'
+        ? dict.badgeNano
+        : f.confidence === 'CERTAIN'
+          ? dict.badgeCertain
+          : dict.badgeAdvisory;
+    const catLabel = dict.categories?.[f.category] || f.rule_id;
 
     card.innerHTML = `
       <div class="issue-head">
-        <span style="font-size:11px;color:#64748b;font-weight:600;">L${f.line}:C${f.column} • ${escapeHtml(f.rule_id)}</span>
-        <span class="${pillCls}">${pillText}</span>
+        <span class="issue-meta-text">L${f.line}:C${f.column} • ${escapeHtml(catLabel)}</span>
+        <span class="${pillCls}">${escapeHtml(pillText)}</span>
       </div>
       <div class="diff-line">
         <span class="found-text">${escapeHtml(f.found)}</span>
@@ -129,6 +425,15 @@ function renderCheckerResults() {
         <span class="chips"></span>
       </div>
       <p class="rationale">${escapeHtml(f.rationale)}</p>
+      <div class="card-actions">
+        <button type="button" class="link-btn" data-action="ignore">${escapeHtml(
+          fmt(dict.btnIgnoreWord, { word: f.found })
+        )}</button>
+        <button type="button" class="link-btn" data-action="dismiss">${escapeHtml(dict.btnDismiss)}</button>
+        <button type="button" class="link-btn link-btn-report" data-action="report" title="${escapeHtml(
+          dict.btnReportFalsePositiveTitle
+        )}">${escapeHtml(dict.btnReportFalsePositive)}</button>
+      </div>
     `;
 
     const chips = card.querySelector('.chips');
@@ -138,6 +443,7 @@ function renderCheckerResults() {
       btn.className = f.source === 'gemini-nano' ? 'sug-btn sug-btn-nano' : 'sug-btn';
       btn.textContent = opt;
       btn.addEventListener('click', () => {
+        saveUndoSnapshot(chkInput.value);
         chkInput.value = applyFix(chkInput.value, f, opt);
         lastNanoFindings = [];
         runCheckerAudit();
@@ -145,25 +451,70 @@ function renderCheckerResults() {
       chips.appendChild(btn);
     }
 
+    card.querySelector('[data-action="ignore"]').addEventListener('click', async () => {
+      if (!settings.ignoredTerms.includes(f.found)) {
+        settings = await saveSettings({ ignoredTerms: [...settings.ignoredTerms, f.found] });
+        renderDictionary();
+        runCheckerAudit();
+      }
+    });
+
+    card.querySelector('[data-action="dismiss"]').addEventListener('click', () => {
+      dismissedCheckerKeys.add(f.id);
+      dismissedCheckerKeys.add(makeDismissKey(f));
+      renderCheckerResults();
+    });
+
+    card.querySelector('[data-action="report"]').addEventListener('click', () => {
+      const url = buildFalsePositiveIssueUrl({
+        finding: f,
+        text: chkInput.value,
+        profile: chkProfile.value,
+        standard: chkStandard.value,
+        register: settings?.register || 'auto',
+        engineMode: chkEngineMode.value
+      });
+      openIssueUrl(url);
+    });
+
     chkResults.appendChild(card);
   }
 }
 
-function activateTab(tabName) {
-  document.querySelectorAll('.tab-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tab === tabName);
-  });
-  document.querySelectorAll('.tab-panel').forEach((p) => {
-    p.classList.toggle('active', p.id === `tab-${tabName}`);
-  });
+function abortWorkbenchNano() {
+  clearTimeout(wbNanoAutoTimer);
+  if (wbNanoAbort) {
+    wbNanoAbort.abort();
+    wbNanoAbort = null;
+  }
 }
 
-async function runNanoCheckInWorkbench() {
+function scheduleWorkbenchNanoAutoCheck() {
+  clearTimeout(wbNanoAutoTimer);
+  if (chkEngineMode.value === 'rules' || settings?.nanoTriggerMode === 'manual') return;
+  const text = chkInput.value;
+  if (!text || text.trim().length < 4 || text === lastNanoCheckedInput) return;
+  wbNanoAutoTimer = setTimeout(() => {
+    void runNanoCheckInWorkbench({ quietIfUnavailable: true });
+  }, 900);
+}
+
+async function runNanoCheckInWorkbench({ quietIfUnavailable = false } = {}) {
+  const dict = currentDict();
   const text = chkInput.value;
   if (!text.trim()) return;
 
+  abortWorkbenchNano();
+  const controller = new AbortController();
+  wbNanoAbort = controller;
+
+  if (quietIfUnavailable && getPromptApiProvider(globalThis).kind !== 'none') {
+    const avail = await nanoLocal.checkAvailability();
+    if (avail.status !== 'available') return;
+  }
+
   btnNanoCheck.disabled = true;
-  chkNanoStatus.textContent = '✦ Running local Gemini Nano…';
+  chkNanoStatus.textContent = dict.nanoRunningCheck;
 
   try {
     const profileMeta = shards.profiles_and_code.profiles[chkProfile.value];
@@ -172,45 +523,58 @@ async function runNanoCheckInWorkbench() {
       profile: chkProfile.value,
       register,
       standard: chkStandard.value,
-      ignoredTerms: settings.ignoredTerms
+      uiLanguage: settings.uiLanguage,
+      ignoredTerms: settings.ignoredTerms,
+      disabledCategories: settings.disabledCategories
     };
 
     let res;
     if (getPromptApiProvider(globalThis).kind !== 'none') {
-      res = await nanoLocal.auditText(text, opts, lastRuleFindings, shards);
+      res = await nanoLocal.auditText(text, opts, lastRuleFindings, shards, controller.signal);
     } else {
       res = await chrome.runtime.sendMessage({
         type: 'NANO_AUDIT',
-        force: true,
+        force: !quietIfUnavailable,
         text,
         options: opts,
         existingFindings: lastRuleFindings
       });
     }
 
+    if (controller.signal.aborted || res?.status === 'aborted') return;
+
     if (res?.status === 'ok') {
       lastNanoFindings = res.findings || [];
+      lastNanoCheckedInput = text;
       chkNanoStatus.textContent =
         lastNanoFindings.length > 0
-          ? `✦ Gemini Nano added ${lastNanoFindings.length} suggestion(s)`
-          : '✦ Gemini Nano: looks natural';
+          ? fmt(dict.nanoAddedFmt, { n: lastNanoFindings.length })
+          : dict.nanoLooksNatural;
       renderCheckerResults();
-    } else {
+    } else if (!quietIfUnavailable) {
       chkNanoStatus.textContent = res?.detail || `Gemini Nano: ${res?.status || 'unavailable'}`;
+    } else {
+      chkNanoStatus.textContent = '';
     }
   } catch (err) {
-    chkNanoStatus.textContent = err?.message || 'Gemini Nano error';
+    if (!controller.signal.aborted && !quietIfUnavailable) {
+      chkNanoStatus.textContent = err?.message || 'Gemini Nano error';
+    }
   } finally {
-    btnNanoCheck.disabled = false;
+    if (wbNanoAbort === controller) {
+      wbNanoAbort = null;
+      btnNanoCheck.disabled = false;
+    }
   }
 }
 
 async function runNanoPolishInWorkbench() {
+  const dict = currentDict();
   const text = chkInput.value;
   if (!text.trim()) return;
 
   btnNanoPolish.disabled = true;
-  chkNanoStatus.textContent = '✦ Polishing locally with Gemini Nano…';
+  chkNanoStatus.textContent = dict.nanoPolishing;
 
   try {
     const profileMeta = shards.profiles_and_code.profiles[chkProfile.value];
@@ -233,9 +597,10 @@ async function runNanoPolishInWorkbench() {
     }
 
     if (res?.status === 'ok' && res.text) {
+      saveUndoSnapshot(chkInput.value);
       chkInput.value = res.text;
       lastNanoFindings = [];
-      chkNanoStatus.textContent = '✦ Polished locally with Gemini Nano';
+      chkNanoStatus.textContent = dict.nanoPolishedDone;
       runCheckerAudit();
     } else {
       chkNanoStatus.textContent = res?.detail || `Gemini Nano: ${res?.status || 'unavailable'}`;
@@ -248,19 +613,27 @@ async function runNanoPolishInWorkbench() {
 }
 
 function runLocalizer() {
+  const dict = currentDict();
   const src = locInput.value;
   if (!src.trim()) {
+    lastLocalizationResult = null;
+    btnCopyAllLoc.hidden = true;
     locCarveouts.innerHTML = '';
-    locOutputs.innerHTML = '<div class="empty-state">Enter Chinese text above to localize across profiles.</div>';
+    locOutputs.innerHTML = `<div class="empty-state">${escapeHtml(dict.locEmptyPrompt)}</div>`;
     return;
   }
 
-  const targets = ['zh-Hant-HK', 'zh-Hant-MO', 'zh-Hant-TW', 'zh-Hans-CN', 'zh-Hans-SG', 'zh-Hans-MY'];
-  const res = localizeText(src, targets, locStandard.value, shards);
+  const res = localizeText(src, ALL_TARGET_PROFILES, locStandard.value, shards);
+  lastLocalizationResult = res;
+  btnCopyAllLoc.hidden = false;
 
   if (res.preserved_carveouts.length > 0) {
-    const spans = res.preserved_carveouts.map((c) => `「${escapeHtml(c.span)}」 (${escapeHtml(c.type)})`).join('、');
-    locCarveouts.innerHTML = `<div class="carveout-box"><strong>Protected Carve-Outs:</strong> ${spans}</div>`;
+    const spans = res.preserved_carveouts
+      .map((c) => `「${escapeHtml(c.span)}」 (${escapeHtml(c.type)})`)
+      .join('、');
+    locCarveouts.innerHTML = `<div class="carveout-box"><strong>${escapeHtml(
+      dict.protectedCarveoutsLabel
+    )}</strong> ${spans}</div>`;
   } else {
     locCarveouts.innerHTML = '';
   }
@@ -269,66 +642,124 @@ function runLocalizer() {
   for (const [pid, text] of Object.entries(res.localizations)) {
     const card = document.createElement('div');
     card.className = 'locale-card';
+    const label = dict.profiles?.[pid] || pid;
     card.innerHTML = `
       <div class="locale-head">
-        <span class="locale-tag">${escapeHtml(pid)}</span>
-        <button type="button" class="btn" style="padding:2px 7px;font-size:11px;">Copy</button>
+        <span class="locale-tag">${escapeHtml(label)}</span>
+        <span class="locale-head-actions">
+          <button type="button" class="link-btn" data-action="report-l10n" title="${escapeHtml(
+            dict.btnReportL10nTitle
+          )}">${escapeHtml(dict.btnReportL10n)}</button>
+          <button type="button" class="btn" data-action="copy-loc" style="padding:2px 8px;font-size:11px;">${escapeHtml(dict.btnCopy)}</button>
+        </span>
       </div>
       <div class="locale-text" lang="${escapeHtml(pid)}">${escapeHtml(text)}</div>
     `;
-    const copyBtn = card.querySelector('button');
+    const copyBtn = card.querySelector('[data-action="copy-loc"]');
     copyBtn.addEventListener('click', async () => {
-      await navigator.clipboard.writeText(text);
-      copyBtn.textContent = 'Copied!';
-      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+      if (!(await copyTextSafely(text))) return;
+      copyBtn.textContent = dict.btnCopied;
+      setTimeout(() => {
+        copyBtn.textContent = currentDict().btnCopy;
+      }, 1200);
+    });
+    card.querySelector('[data-action="report-l10n"]').addEventListener('click', () => {
+      const url = buildL10nMistakeIssueUrl({
+        kind: 'localizer',
+        profile: pid,
+        standard: locStandard.value,
+        sourceText: src,
+        localizedText: text,
+        carveouts: res.preserved_carveouts
+      });
+      openIssueUrl(url);
     });
     locOutputs.appendChild(card);
   }
 }
 
 function runGlossarySearch() {
+  const dict = currentDict();
   const q = glossQuery.value.trim();
-  if (!q) {
-    glossResults.innerHTML = '<div class="empty-state">Type an English or Chinese term to compare across HK, MO, TW, CN, SG, MY.</div>';
-    return;
-  }
+  const matches = lookupTerms(q, glossStandard.value, shards, { includeAllWhenEmpty: true });
 
-  const matches = lookupTerms(q, glossStandard.value, shards);
   if (matches.length === 0) {
-    glossResults.innerHTML = `<div class="empty-state">No bundled glossary entry matched "${escapeHtml(q)}".</div>`;
+    glossSummary.textContent = '';
+    glossResults.innerHTML = `<div class="empty-state">${escapeHtml(
+      fmt(dict.glossNoMatchFmt, { q })
+    )}</div>`;
     return;
   }
 
+  glossSummary.textContent = fmt(dict.glossShowingFmt, { n: matches.length });
   glossResults.innerHTML = '';
   for (const item of matches) {
     const card = document.createElement('div');
     card.className = 'card';
-    const rows = Object.entries(item.translations)
-      .map(([pid, val]) => `<span class="term-prof">${escapeHtml(pid)}</span><span lang="${escapeHtml(pid)}">${escapeHtml(val)}</span>`)
-      .join('');
     card.innerHTML = `
       <div class="issue-head">
         <strong>${escapeHtml(item.english)}</strong>
         <span class="pill pill-advisory">${escapeHtml(item.category)}</span>
       </div>
-      <div class="term-grid">${rows}</div>
+      <div class="term-grid"></div>
       ${item.notes ? `<p class="rationale" style="margin-top:6px;">${escapeHtml(item.notes)}</p>` : ''}
+      <div class="card-actions" style="margin-top:6px;">
+        <button type="button" class="link-btn link-btn-report" data-action="report-gloss" title="${escapeHtml(
+          dict.btnReportL10nTitle
+        )}">${escapeHtml(dict.btnReportL10n)}</button>
+      </div>
     `;
+
+    const grid = card.querySelector('.term-grid');
+    for (const [pid, val] of Object.entries(item.translations)) {
+      const profSpan = document.createElement('span');
+      profSpan.className = 'term-prof';
+      profSpan.textContent = dict.profileShort?.[pid] || pid;
+
+      const valBtn = document.createElement('button');
+      valBtn.type = 'button';
+      valBtn.className = 'term-val-btn';
+      valBtn.lang = pid;
+      valBtn.textContent = val;
+      valBtn.title = `${dict.btnCopy}: ${val}`;
+      valBtn.addEventListener('click', async () => {
+        if (!(await copyTextSafely(val))) return;
+        valBtn.textContent = `${val} ✓`;
+        setTimeout(() => {
+          valBtn.textContent = val;
+        }, 900);
+      });
+
+      grid.append(profSpan, valBtn);
+    }
+
+    card.querySelector('[data-action="report-gloss"]').addEventListener('click', () => {
+      const url = buildL10nMistakeIssueUrl({
+        kind: 'glossary',
+        standard: glossStandard.value,
+        glossaryItem: item
+      });
+      openIssueUrl(url);
+    });
+
     glossResults.appendChild(card);
   }
 }
 
 function renderDictionary() {
+  const dict = currentDict();
   const terms = settings.ignoredTerms || [];
+  btnDictClear.hidden = terms.length === 0;
+
   if (terms.length === 0) {
-    dictList.innerHTML = '<div class="empty-state" style="width:100%;">No ignored words yet.</div>';
+    dictList.innerHTML = `<div class="empty-state" style="width:100%;">${escapeHtml(dict.dictEmpty)}</div>`;
     return;
   }
   dictList.innerHTML = '';
   for (const term of terms) {
     const chip = document.createElement('span');
     chip.className = 'word-chip';
-    chip.innerHTML = `<span>${escapeHtml(term)}</span><button type="button" aria-label="Remove">×</button>`;
+    chip.innerHTML = `<span>${escapeHtml(term)}</span><button type="button" aria-label="Remove ${escapeHtml(term)}">×</button>`;
     chip.querySelector('button').addEventListener('click', async () => {
       settings = await saveSettings({
         ignoredTerms: settings.ignoredTerms.filter((t) => t !== term)
@@ -344,12 +775,23 @@ async function consumePendingSelection() {
   if (!chrome.storage?.local) return;
   const data = await chrome.storage.local.get('correctorAiPendingSelection');
   const pending = data.correctorAiPendingSelection;
-  if (pending?.text && Date.now() - pending.timestamp < 30000) {
-    activateTab('checker');
-    chkInput.value = pending.text;
-    lastNanoFindings = [];
+  if (pending && Date.now() - pending.timestamp < 30000) {
     await chrome.storage.local.remove('correctorAiPendingSelection');
-    runCheckerAudit();
+    if (pending.tab) {
+      activateTab(pending.tab);
+    }
+    if (pending.text) {
+      activateTab('checker');
+      chkInput.value = pending.text;
+      chkInput.lang = chkProfile.value;
+      abortWorkbenchNano();
+      lastNanoFindings = [];
+      lastNanoCheckedInput = null;
+      dismissedCheckerKeys.clear();
+      clearUndoSnapshot();
+      runCheckerAudit();
+      scheduleWorkbenchNanoAutoCheck();
+    }
   }
 }
 
@@ -364,60 +806,137 @@ async function addIgnoredWord() {
   runCheckerAudit();
 }
 
+function loadCheckerPreset(presetKey = 'hk') {
+  const preset = SAMPLE_PRESETS[presetKey] || SAMPLE_PRESETS.hk;
+  chkProfile.value = preset.profile;
+  chkStandard.value = preset.standard;
+  chkInput.lang = preset.profile;
+  chkInput.value = preset.text;
+  abortWorkbenchNano();
+  lastNanoFindings = [];
+  lastNanoCheckedInput = null;
+  dismissedCheckerKeys.clear();
+  clearUndoSnapshot();
+  runCheckerAudit();
+  scheduleWorkbenchNanoAutoCheck();
+}
+
 async function init() {
   setupTabs();
   [shards, settings] = await Promise.all([loadBundledShards(), loadSettings()]);
 
-  chkProfile.innerHTML = '';
-  for (const p of SUPPORTED_PROFILES) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.label;
-    chkProfile.appendChild(opt);
-  }
+  applyUiLocalization();
   chkProfile.value = settings.profile;
   chkStandard.value = settings.standard;
+  chkEngineMode.value = resolveEngineMode(settings);
+  chkInput.lang = settings.profile;
   locStandard.value = settings.standard;
 
+  // Support URL hash deep-link (e.g. sidepanel.html#guide)
+  if (location.hash) {
+    activateTab(location.hash.slice(1));
+  }
+
   renderDictionary();
+  runLocalizer();
   runGlossarySearch();
+  runCheckerAudit();
   await consumePendingSelection();
 
+  spUiLang.addEventListener('change', async () => {
+    settings = await saveSettings({ uiLanguage: spUiLang.value });
+    applyUiLocalization();
+    renderDictionary();
+    runLocalizer();
+    runGlossarySearch();
+    runCheckerAudit();
+  });
+
   chkInput.addEventListener('input', () => {
+    abortWorkbenchNano();
     lastNanoFindings = [];
+    lastNanoCheckedInput = null;
+    runCheckerAudit();
+    scheduleWorkbenchNanoAutoCheck();
+  });
+
+  chkProfile.addEventListener('change', async () => {
+    chkInput.lang = chkProfile.value;
+    lastNanoFindings = [];
+    lastNanoCheckedInput = null;
+    dismissedCheckerKeys.clear();
+    settings = await saveSettings({ profile: chkProfile.value });
     runCheckerAudit();
   });
-  chkProfile.addEventListener('change', () => {
+
+  chkStandard.addEventListener('change', async () => {
     lastNanoFindings = [];
+    lastNanoCheckedInput = null;
+    dismissedCheckerKeys.clear();
+    settings = await saveSettings({ standard: chkStandard.value });
     runCheckerAudit();
   });
-  chkStandard.addEventListener('change', () => {
-    lastNanoFindings = [];
+
+  chkEngineMode.addEventListener('change', async () => {
+    if (chkEngineMode.value === 'rules') {
+      lastNanoFindings = [];
+      lastNanoCheckedInput = null;
+      chkNanoStatus.textContent = '';
+    }
+    settings = await saveSettings({ engineMode: chkEngineMode.value });
     runCheckerAudit();
   });
 
   btnFixAll.addEventListener('click', () => {
-    const { text } = applyAllFixes(chkInput.value, lastRuleFindings, { certainOnly: true });
-    chkInput.value = text;
-    lastNanoFindings = [];
-    runCheckerAudit();
+    const eligible = lastRuleFindings.filter(
+      (f) => !dismissedCheckerKeys.has(f.id) && !dismissedCheckerKeys.has(makeDismissKey(f))
+    );
+    const { text, appliedCount } = applyAllFixes(chkInput.value, eligible, { certainOnly: true });
+    if (appliedCount > 0) {
+      saveUndoSnapshot(chkInput.value);
+      chkInput.value = text;
+      lastNanoFindings = [];
+      runCheckerAudit();
+    }
   });
 
-  btnNanoCheck.addEventListener('click', runNanoCheckInWorkbench);
+  btnUndoChk.addEventListener('click', () => {
+    if (undoSnapshot !== null) {
+      chkInput.value = undoSnapshot;
+      clearUndoSnapshot();
+      lastNanoFindings = [];
+      runCheckerAudit();
+    }
+  });
+
+  btnNanoCheck.addEventListener('click', () => runNanoCheckInWorkbench());
   btnNanoPolish.addEventListener('click', runNanoPolishInWorkbench);
 
   btnLoadSample.addEventListener('click', () => {
-    chkInput.value =
-      '請在系統帳戶群組完成身份驗證，並確認注文確認及税込価格。截止今日必需完成注冊，請稍後！載入中……';
-    lastNanoFindings = [];
-    runCheckerAudit();
+    loadCheckerPreset(selectSamplePreset.value || 'hk');
+  });
+
+  selectSamplePreset.addEventListener('change', () => {
+    loadCheckerPreset(selectSamplePreset.value);
   });
 
   btnCopyChk.addEventListener('click', async () => {
     if (!chkInput.value) return;
-    await navigator.clipboard.writeText(chkInput.value);
-    btnCopyChk.textContent = 'Copied!';
-    setTimeout(() => { btnCopyChk.textContent = 'Copy'; }, 1200);
+    if (!(await copyTextSafely(chkInput.value))) return;
+    btnCopyChk.textContent = currentDict().btnCopied;
+    setTimeout(() => {
+      btnCopyChk.textContent = currentDict().btnCopy;
+    }, 1200);
+  });
+
+  btnClearChk.addEventListener('click', () => {
+    if (!chkInput.value) return;
+    saveUndoSnapshot(chkInput.value);
+    chkInput.value = '';
+    chkNanoStatus.textContent = '';
+    lastNanoFindings = [];
+    dismissedCheckerKeys.clear();
+    runCheckerAudit();
   });
 
   btnLocSample.addEventListener('click', () => {
@@ -427,6 +946,18 @@ async function init() {
   });
   btnRunLocalize.addEventListener('click', runLocalizer);
   locStandard.addEventListener('change', runLocalizer);
+
+  btnCopyAllLoc.addEventListener('click', async () => {
+    if (!lastLocalizationResult) return;
+    const lines = Object.entries(lastLocalizationResult.localizations).map(
+      ([pid, text]) => `- **${pid}**: ${text}`
+    );
+    if (!(await copyTextSafely(lines.join('\n')))) return;
+    btnCopyAllLoc.textContent = currentDict().btnCopied;
+    setTimeout(() => {
+      btnCopyAllLoc.textContent = currentDict().btnCopyAllMd;
+    }, 1200);
+  });
 
   glossQuery.addEventListener('input', runGlossarySearch);
   glossStandard.addEventListener('change', runGlossarySearch);
@@ -444,18 +975,93 @@ async function init() {
       addIgnoredWord();
     }
   });
+  btnDictClear.addEventListener('click', async () => {
+    settings = await saveSettings({ ignoredTerms: [] });
+    renderDictionary();
+    runCheckerAudit();
+  });
+
+  btnTryDemoNow.addEventListener('click', () => {
+    selectSamplePreset.value = 'hk';
+    loadCheckerPreset('hk');
+    activateTab('checker', { moveFocus: true });
+  });
+
+  btnGuideReportL10n.addEventListener('click', () => {
+    const url = buildGeneralIssueUrl({
+      type: 'l10n',
+      profile: settings?.profile,
+      standard: settings?.standard,
+      register: settings?.register,
+      engineMode: resolveEngineMode(settings),
+      uiLanguage: settings?.uiLanguage
+    });
+    openIssueUrl(url);
+  });
+
+  btnGuideReportBug.addEventListener('click', () => {
+    const url = buildGeneralIssueUrl({
+      type: 'bug',
+      profile: settings?.profile,
+      standard: settings?.standard,
+      register: settings?.register,
+      engineMode: resolveEngineMode(settings),
+      uiLanguage: settings?.uiLanguage
+    });
+    openIssueUrl(url);
+  });
+
+  document.querySelectorAll('.code-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const url = btn.dataset.copyUrl;
+      if (!url) return;
+      if (!(await copyTextSafely(url))) return;
+      const tag = btn.querySelector('.copy-tag');
+      if (tag) {
+        tag.textContent = currentDict().btnCopied;
+        setTimeout(() => {
+          tag.textContent = currentDict().btnCopy;
+        }, 1200);
+      }
+    });
+  });
 
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== 'local') return;
     if (changes.correctorAiSettings?.newValue) {
-      settings = changes.correctorAiSettings.newValue;
+      const oldVal = changes.correctorAiSettings.oldValue;
+      const nextVal = changes.correctorAiSettings.newValue;
+      settings = nextVal;
+      if (!oldVal || oldVal.profile !== nextVal.profile) {
+        chkProfile.value = nextVal.profile;
+        chkInput.lang = nextVal.profile;
+        lastNanoFindings = [];
+      }
+      if (!oldVal || oldVal.standard !== nextVal.standard) {
+        chkStandard.value = nextVal.standard;
+        locStandard.value = nextVal.standard;
+        lastNanoFindings = [];
+        lastNanoCheckedInput = null;
+      }
+      const prevMode = oldVal ? resolveEngineMode(oldVal) : null;
+      const nextMode = resolveEngineMode(nextVal);
+      if (!oldVal || prevMode !== nextMode) {
+        chkEngineMode.value = nextMode;
+        if (nextMode === 'rules') {
+          lastNanoFindings = [];
+          lastNanoCheckedInput = null;
+        }
+      }
+      applyUiLocalization();
       renderDictionary();
+      runLocalizer();
+      runGlossarySearch();
       runCheckerAudit();
     }
-    if (changes.correctorAiPendingSelection?.newValue?.text) {
-      consumePendingSelection();
+    if (changes.correctorAiPendingSelection?.newValue) {
+      consumePendingSelection().catch(() => {});
     }
   });
 }
 
-init();
+init().catch(() => {});

@@ -8,13 +8,15 @@
  * and in Node.js for unit testing.
  */
 
+import { STRICT_HANS_1TO1, STRICT_HANT_1TO1 } from './script-char-map.js';
+
 export const ONE_TO_ONE_HANS_HANT = [
   ['请', '請'], ['在', '在'], ['默', '默'], ['认', '認'], ['设', '設'], ['置', '置'],
   ['清', '清'], ['理', '理'], ['内', '內'], ['存', '存'], ['缓', '緩'], ['记', '記'],
   ['忆', '憶'], ['体', '體'], ['快', '快'], ['取', '取'], ['预', '預'], ['定', '定'],
   ['欢', '歡'], ['迎', '迎'], ['意', '意'], ['见', '見'], ['我', '我'], ['们', '們'],
   ['你', '你'], ['您', '您'], ['他', '他'], ['她', '她'], ['它', '它'], ['这', '這'],
-  ['那', '那'], ['哪', '哪'], ['谁', '誰'], ['什', '甚'], ['么', '麼'], ['为', '為'],
+  ['那', '那'], ['哪', '哪'], ['谁', '誰'], ['么', '麼'], ['为', '為'],
   ['与', '與'], ['及', '及'], ['或', '或'], ['并', '並'], ['从', '從'], ['对', '對'],
   ['关于', '關於'], ['关', '關'], ['联', '聯'], ['网', '網'], ['络', '絡'], ['路', '路'],
   ['软', '軟'], ['硬', '硬'], ['件', '件'], ['固', '固'], ['韧', '韌'], ['资', '資'],
@@ -60,7 +62,7 @@ export const ONE_TO_ONE_HANS_HANT = [
   ['个', '個'], ['们', '們'], ['吗', '嗎'], ['呢', '呢'], ['吧', '吧'], ['啊', '啊'],
   ['让', '讓'], ['给', '給'], ['把', '把'], ['被', '被'], ['将', '將'], ['已', '已'],
   ['经', '經'], ['正', '正'], ['现', '現'], ['时', '時'], ['间', '間'], ['日', '日'],
-  ['期', '期'], ['年', '年'], ['月', '月'], ['周', '週'], ['星', '星'], ['今', '今'],
+  ['期', '期'], ['年', '年'], ['月', '月'], ['星', '星'], ['今', '今'],
   ['明', '明'], ['昨', '昨'], ['刚', '剛'], ['才', '才'], ['还', '還'], ['再', '再'],
   ['试', '試'], ['请', '請'], ['稍', '稍'], ['候', '候'], ['等', '等'], ['待', '待'],
   ['开', '開'], ['启', '啟'], ['闭', '閉'], ['停', '停'], ['止', '止'], ['暂', '暫'],
@@ -92,6 +94,13 @@ export const ONE_TO_ONE_HANS_HANT = [
 export const HANS_TO_HANT_MAP = Object.create(null);
 export const HANT_TO_HANS_MAP = Object.create(null);
 
+for (let i = 0; i < STRICT_HANS_1TO1.length; i++) {
+  const s = STRICT_HANS_1TO1[i];
+  const t = STRICT_HANT_1TO1[i];
+  HANS_TO_HANT_MAP[s] = t;
+  HANT_TO_HANS_MAP[t] = s;
+}
+
 for (const [s, t] of ONE_TO_ONE_HANS_HANT) {
   if (s.length === 1 && t.length === 1 && s !== t) {
     HANS_TO_HANT_MAP[s] = t;
@@ -103,34 +112,39 @@ Object.assign(HANT_TO_HANS_MAP, {
   '裏': '里', '裡': '里', '溫': '温', '衞': '卫', '衛': '卫',
   '枱': '台', '檯': '台', '臺': '台', '麪': '面', '麵': '面',
   '羣': '群', '賬': '账', '帳': '帐', '着': '着', '著': '著',
-  '畫': '画', '劃': '划', '澈': '彻', '徹': '彻', '脫': '脱',
+  '畫': '画', '劃': '划', '徹': '彻', '脫': '脱', '週': '周',
   '悅': '悦', '髮': '发', '後': '后', '乾': '干', '幹': '干',
   '複': '复', '復': '复', '曆': '历', '歷': '历', '範': '范',
   '藉': '借', '係': '系', '繫': '系', '錶': '表', '製': '制',
   '隻': '只', '準': '准', '徵': '征', '註': '注', '籤': '签',
-  '彙': '汇', '麼': '么', '甚': '什'
+  '彙': '汇', '麼': '么', '嚐': '尝', '豐': '丰'
 });
 
 export const HK_EDB_SHARED_WITH_HANS = new Set([
-  '温', '脱', '税', '悦', '着', '線', '匯', '峰', '群', '啟', '研', '污', '才'
+  '温', '脱', '税', '悦', '兑', '着', '線', '匯', '峰', '群', '啟', '研', '污', '才', '恒'
 ]);
 
-const PLACEHOLDER_PATTERNS = [
+export const PLACEHOLDER_PATTERNS = [
   /<xliff:g\b[^>]*>[\s\S]*?<\/xliff:g>/g,
   /<ph\b[^>]*>[\s\S]*?<\/ph>/g,
-  /<[^>]+>/g,
+  /<\/?[A-Za-z!][^>\n]*>/g,
   /%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?[sdifFeEgGxXoOcpaA%]/g,
   /\{\{[^{}\n]+\}\}/g,
   /\{[A-Za-z0-9_., :#/-]+\}/g,
-  /https?:\/\/\S+/g,
+  /https?:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][^\s<>"{}|\\^`\u2014\u2018-\u201d\u2026\u3000-\u303f\uff01-\uff65]*)?/gu,
   /\\[nrt"'\\]/g
 ];
 
+// Hiragana letters (excluding lone possessive 'の' U+306E), Katakana letters (excluding middle dot '・' U+30FB), and Hangul syllables
+const KANA_OR_HANGUL_CORE = '\\u3041-\\u306d\\u306f-\\u3096\\u30a1-\\u30fa\\u30fc-\\u30ff\\uac00-\\ud7af';
+const KANA_ALL_LETTERS = '\\u3041-\\u3096\\u30a1-\\u30fa\\u30fc-\\u30ff';
+
 const KANA_HANGUL_SPAN_PATTERNS = [
-  /\[[^\]]*[\u3040-\u30ff\uac00-\ud7af][^\]]*\]/g,
-  /「[^」]*[\u3040-\u30ff\uac00-\ud7af][^」]*」/g,
-  /『[^』]*[\u3040-\u30ff\uac00-\ud7af][^』]*』/g,
-  /[\u3040-\u30ff\u4e00-\u9fff]*[\u3040-\u30ff\uac00-\ud7af][\u3040-\u30ff\uac00-\ud7af\u4e00-\u9fff]*/g
+  new RegExp(`\\[[^\\]]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^\\]]*\\]`, 'g'),
+  new RegExp(`「[^」]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^」]*」`, 'g'),
+  new RegExp(`『[^』]*[${KANA_ALL_LETTERS}\\uac00-\\ud7af][^』]*』`, 'g'),
+  // Mask unquoted Kana/Hangul runs (plus 'の' only when adjacent to Kana) without swallowing surrounding Chinese clauses
+  new RegExp(`(?:[${KANA_OR_HANGUL_CORE}]|の(?=[${KANA_ALL_LETTERS}])|(?<=[${KANA_ALL_LETTERS}])の)+`, 'g')
 ];
 
 export const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u{20000}-\u{2ceaf}]/u;
@@ -355,8 +369,9 @@ export function auditText(text, options = {}, shards) {
     }
   }
 
-  function scanRegex(buf, patternStr, buildSuggestion, ruleId, confidence, severity, category, rationale) {
-    const re = new RegExp(patternStr, 'g');
+  function scanRegex(buf, patternStr, buildSuggestion, ruleId, confidence, severity, category, rationale, extraFlags = 'u') {
+    const flags = extraFlags.includes('g') ? extraFlags : `g${extraFlags}`;
+    const re = new RegExp(patternStr, flags);
     let m;
     while ((m = re.exec(buf)) !== null) {
       if (m[0].length === 0) {
@@ -411,12 +426,12 @@ export function auditText(text, options = {}, shards) {
     );
   }
 
-  // Unquoted Japanese possessive の between Han characters
+  // Unquoted Japanese possessive の between Han characters (including Extension A/B Cantonese chars)
   {
     const sug = register === 'colloquial_yue' ? '嘅' : '的';
     scanRegex(
       workCarved,
-      '(?<=[\\u4e00-\\u9fff])の(?=[\\u4e00-\\u9fff])',
+      '(?<=\\p{Script=Han})の(?=\\p{Script=Han})',
       sug,
       'JAPANESE_NO_PARTICLE',
       'CERTAIN',
@@ -490,9 +505,12 @@ export function auditText(text, options = {}, shards) {
     }
   }
 
-  // Mixed 你 and 您 in the same unquoted flow
+  // Mixed 你 and 您 in the same unquoted flow (excluding non-pronoun loanwords like '迷你')
   {
-    const unquoted = maskSpans(workCarved, [/「[^」]*」/g, /“[^”]*”/g]);
+    const unquoted = maskLiterals(
+      maskSpans(workCarved, [/「[^」]*」/g, /『[^』]*』/g, /“[^”]*”/g]),
+      ['迷你']
+    );
     if (unquoted.includes('你') && unquoted.includes('您')) {
       let searchPos = 0;
       while (true) {
@@ -520,7 +538,7 @@ export function auditText(text, options = {}, shards) {
   // Loanword plural -s adjacent to CJK characters
   for (const lw of shards.orthography.loanword_plural_strip) {
     const esc = escapeRegExp(lw);
-    const pat = `(?:(?<=[\\u4e00-\\u9fff\\s])${esc}s(?=[\\u4e00-\\u9fff\\s，。！？、；：])|(?<=[\\u4e00-\\u9fff])${esc}s\\b|\\b${esc}s(?=[\\u4e00-\\u9fff]))`;
+    const pat = `(?:(?<=[\\p{Script=Han}\\s])${esc}s(?=[\\p{Script=Han}\\s，。！？、；：])|(?<=\\p{Script=Han})${esc}s\\b|\\b${esc}s(?=\\p{Script=Han}))`;
     scanRegex(
       workCarved,
       pat,
@@ -728,13 +746,25 @@ export function auditText(text, options = {}, shards) {
     }
   }
 
-  // 5. Regional lexicon & official statutory mismatches
-  for (const entry of shards.official.terms) {
-    const forbidList = (entry.forbidden_by_profile || {})[profileId] || [];
-    let expected = (entry.translations || {})[profileId] || '';
-    if (standard === 'ui' && entry.ui_overrides && entry.ui_overrides[profileId]) {
-      expected = entry.ui_overrides[profileId];
+  // 5. Regional lexicon & official statutory mismatches (with profile fallback_chain support, e.g. yue-Hant-HK -> zh-Hant-HK)
+  const fallbackProfiles = Array.isArray(profile.fallback_chain) ? profile.fallback_chain : [profileId];
+  function resolveProfileMapValue(map) {
+    if (!map) return undefined;
+    if (Object.hasOwn(map, profileId)) return map[profileId];
+    for (const fb of fallbackProfiles) {
+      if (Object.hasOwn(map, fb)) return map[fb];
     }
+    return undefined;
+  }
+
+  for (const entry of shards.official.terms) {
+    let expected = resolveProfileMapValue(entry.translations) || '';
+    const uiOverride = standard === 'ui' ? resolveProfileMapValue(entry.ui_overrides) : undefined;
+    if (uiOverride) {
+      expected = uiOverride;
+    }
+    const rawForbid = resolveProfileMapValue(entry.forbidden_by_profile) || [];
+    const forbidList = rawForbid.filter((w) => w && w !== expected);
     for (const wrong of forbidList) {
       scanLiteral(
         workNoTitles,
@@ -750,8 +780,9 @@ export function auditText(text, options = {}, shards) {
   }
 
   for (const entry of shards.lexicon.entries) {
-    const forbidList = (entry.forbidden_by_profile || {})[profileId] || [];
-    const expected = (entry.variants || {})[profileId] || '';
+    const expected = resolveProfileMapValue(entry.variants) || '';
+    const rawForbid = resolveProfileMapValue(entry.forbidden_by_profile) || [];
+    const forbidList = rawForbid.filter((w) => w && w !== expected);
     for (const wrong of forbidList) {
       scanLiteral(
         workNoTitles,
@@ -869,7 +900,7 @@ export function auditText(text, options = {}, shards) {
       const ch = workCarved[idx];
       if (claimed[idx] || ch === '\x00') continue;
       if (glyphStd === 'HK_EDB' && HK_EDB_SHARED_WITH_HANS.has(ch)) continue;
-      if (register === 'colloquial_yue' && ch === '晒') continue;
+      if (register === 'colloquial_yue' && (ch === '晒' || ch === '吓')) continue;
       if (HANS_TO_HANT_MAP[ch]) {
         const sug = HANS_TO_HANT_MAP[ch];
         claimAndRecord(
@@ -886,7 +917,7 @@ export function auditText(text, options = {}, shards) {
       }
     }
   } else {
-    const hansExempt = new Set(['着', '著', '乾', '幹']);
+    const hansExempt = new Set(['着', '著', '乾', '幹', '藉']);
     for (let idx = 0; idx < workCarved.length; idx++) {
       const ch = workCarved[idx];
       if (claimed[idx] || ch === '\x00') continue;
@@ -913,7 +944,7 @@ export function auditText(text, options = {}, shards) {
   if (styleMode === 'ui') {
     scanRegex(
       workCarved,
-      '……|(?<=[\\u4e00-\\u9fff])\\.\\.\\.',
+      '……|(?<=\\p{Script=Han})\\.\\.\\.',
       '…',
       'ELLIPSIS_STYLE_UI',
       'CERTAIN',
@@ -925,7 +956,7 @@ export function auditText(text, options = {}, shards) {
     if (CJK_CHAR_RE.test(workCarved)) {
       scanRegex(
         workCarved,
-        '(?<!…)…(?!…)|(?<=[\\u4e00-\\u9fff])\\.\\.\\.',
+        '(?<!…)…(?!…)|(?<=\\p{Script=Han})\\.\\.\\.',
         '……',
         'ELLIPSIS_STYLE_CLREQ',
         'CERTAIN',
@@ -967,7 +998,7 @@ export function auditText(text, options = {}, shards) {
   const halfwidthMap = { ',': '，', ';': '；', ':': '：', '?': '？', '!': '！' };
   scanRegex(
     workCarved,
-    '(?<=[\\u4e00-\\u9fff])([,;?!:])(?=[\\u4e00-\\u9fff])',
+    '(?<=\\p{Script=Han})([,;?!:])(?=\\p{Script=Han})',
     (m) => halfwidthMap[m[1]],
     'HALFWIDTH_CJK_PUNCTUATION',
     'CERTAIN',
@@ -984,9 +1015,23 @@ export function auditText(text, options = {}, shards) {
  */
 export function convertScriptOnly(text, targetScript, glyphStd) {
   if (targetScript === 'Hans') {
+    const hansPreservedWords = ['狼藉', '慰藉', '乾坤', '乾隆', '宮商角徵羽', '宫商角徵羽'];
+    let staged = text.replaceAll('澈底', '彻底');
+    const tokens = [];
+    for (const w of hansPreservedWords) {
+      if (staged.includes(w)) {
+        const tok = `\x01${tokens.length}\x01`;
+        const hansForm = w.replaceAll('宮', '宫');
+        staged = staged.replaceAll(w, tok);
+        tokens.push([tok, hansForm]);
+      }
+    }
     let out = '';
-    for (const ch of text) {
+    for (const ch of staged) {
       out += HANT_TO_HANS_MAP[ch] || ch;
+    }
+    for (const [tok, hansForm] of tokens) {
+      out = out.replaceAll(tok, hansForm);
     }
     return out;
   }
@@ -1016,13 +1061,25 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
   const protectedSpans = [];
   let working = sourceText;
 
+  function restoreDisplaySpan(str) {
+    let out = str;
+    for (let i = protectedSpans.length - 1; i >= 0; i--) {
+      out = out.replaceAll(protectedSpans[i].token, protectedSpans[i].display);
+    }
+    return out;
+  }
+
   function protectSpan(spanStr, spanType, hantForm, hansForm) {
     if (!working.includes(spanStr)) return;
     const token = `__ZH_CARVEOUT_${protectedSpans.length}__`;
+    const display = restoreDisplaySpan(spanStr);
+    const wrapsExactCarveout = /^《__ZH_CARVEOUT_\d+__》$/.test(spanStr);
     working = working.replaceAll(spanStr, token);
     protectedSpans.push({
       token,
       original: spanStr,
+      display,
+      hideFromSummary: spanType === 'placeholder' || wrapsExactCarveout,
       type: spanType,
       hant: hantForm,
       hans: hansForm
@@ -1037,16 +1094,6 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
     }
   }
 
-  for (const m of [...working.matchAll(/《[^》]+》/g)]) {
-    const lit = m[0];
-    protectSpan(
-      lit,
-      'work_or_statute_title',
-      convertScriptOnly(lit, 'Hant', 'HK_EDB'),
-      convertScriptOnly(lit, 'Hans', 'CN_TGH')
-    );
-  }
-
   const sortedCarveouts = [...shards.official.preserved_carveouts].sort(
     (a, b) => Math.max(b.span_hant.length, b.span_hans.length) - Math.max(a.span_hant.length, a.span_hans.length)
   );
@@ -1056,6 +1103,16 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
         protectSpan(cand, item.type, item.span_hant, item.span_hans);
       }
     }
+  }
+
+  for (const m of [...working.matchAll(/《[^》]+》/g)]) {
+    const lit = m[0];
+    protectSpan(
+      lit,
+      'work_or_statute_title',
+      convertScriptOnly(lit, 'Hant', 'HK_EDB'),
+      convertScriptOnly(lit, 'Hans', 'CN_TGH')
+    );
   }
 
   const phraseRules = [];
@@ -1093,31 +1150,74 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
 
   const disambigCommon = [
     ['头发', { Hant: '頭髮', Hans: '头发' }],
+    ['白发', { Hant: '白髮', Hans: '白发' }],
     ['理发', { Hant: '理髮', Hans: '理发' }],
+    ['美发', { Hant: '美髮', Hans: '美发' }],
+    ['护发', { Hant: '護髮', Hans: '护发' }],
+    ['脱发', { Hant: '脫髮', Hans: '脱发' }],
     ['以后', { Hant: '以後', Hans: '以后' }],
     ['之后', { Hant: '之後', Hans: '之后' }],
     ['最后', { Hant: '最後', Hans: '最后' }],
     ['稍后', { Hant: '稍後', Hans: '稍后' }],
+    ['背后', { Hant: '背後', Hans: '背后' }],
+    ['后面', { Hant: '後面', Hans: '后面' }],
+    ['后台', { Hant: '後台', Hans: '后台' }],
+    ['后果', { Hant: '後果', Hans: '后果' }],
+    ['后退', { Hant: '後退', Hans: '后退' }],
+    ['后悔', { Hant: '後悔', Hans: '后悔' }],
     ['请稍候', { Hant: '請稍候', Hans: '请稍候' }],
+    ['干净', { Hant: '乾淨', Hans: '干净' }],
+    ['干燥', { Hant: '乾燥', Hans: '干燥' }],
+    ['干杯', { Hant: '乾杯', Hans: '干杯' }],
+    ['饼干', { Hant: '餅乾', Hans: '饼干' }],
+    ['才干', { Hant: '才幹', Hans: '才干' }],
+    ['骨干', { Hant: '骨幹', Hans: '骨干' }],
+    ['干部', { Hant: '幹部', Hans: '干部' }],
     ['复杂', { Hant: '複雜', Hans: '复杂' }],
     ['复制', { Hant: '複製', Hans: '复制' }],
     ['重复', { Hant: '重複', Hans: '重复' }],
     ['恢复', { Hant: '恢復', Hans: '恢复' }],
+    ['康复', { Hant: '康復', Hans: '康复' }],
     ['日历', { Hant: '日曆', Hans: '日历' }],
+    ['月历', { Hant: '月曆', Hans: '月历' }],
+    ['农历', { Hant: '農曆', Hans: '农历' }],
     ['历史', { Hant: '歷史', Hans: '历史' }],
+    ['经历', { Hant: '經歷', Hans: '经历' }],
+    ['履历', { Hant: '履歷', Hans: '履历' }],
     ['范围', { Hant: '範圍', Hans: '范围' }],
     ['规范', { Hant: '規範', Hans: '规范' }],
+    ['示范', { Hant: '示範', Hans: '示范' }],
+    ['防范', { Hant: '防範', Hans: '防范' }],
+    ['凭借', { Hant: '憑藉', Hans: '凭借' }],
     ['联系', { Hant: '聯繫', Hans: '联系' }],
+    ['维系', { Hant: '維繫', Hans: '维系' }],
     ['关系', { Hant: '關係', Hans: '关系' }],
+    ['没关系', { Hant: '沒關係', Hans: '没关系' }],
     ['系统', { Hant: '系統', Hans: '系统' }],
+    ['手表', { Hant: '手錶', Hans: '手表' }],
+    ['钟表', { Hant: '鐘錶', Hans: '钟表' }],
+    ['船只', { Hant: '船隻', Hans: '船只' }],
     ['准备', { Hant: '準備', Hans: '准备' }],
     ['标准', { Hant: '標準', Hans: '标准' }],
     ['准确', { Hant: '準確', Hans: '准确' }],
+    ['精准', { Hant: '精準', Hans: '精准' }],
+    ['特征', { Hant: '特徵', Hans: '特征' }],
+    ['象征', { Hant: '象徵', Hans: '象征' }],
+    ['征收', { Hant: '徵收', Hans: '征收' }],
     ['注册', { Hant: '註冊', Hans: '注册' }],
+    ['注销', { Hant: '註銷', Hans: '注销' }],
+    ['备注', { Hant: '備註', Hans: '备注' }],
+    ['标注', { Hant: '標註', Hans: '标注' }],
     ['标签', { Hant: '標籤', Hans: '标签' }],
     ['书签', { Hant: '書籤', Hans: '书签' }],
+    ['页签', { Hant: '頁籤', Hans: '页签' }],
+    ['抽签', { Hant: '抽籤', Hans: '抽签' }],
     ['制造', { Hant: '製造', Hans: '制造' }],
     ['制作', { Hant: '製作', Hans: '制作' }],
+    ['定制', { Hant: '定製', Hans: '定制' }],
+    ['录制', { Hant: '錄製', Hans: '录制' }],
+    ['绘制', { Hant: '繪製', Hans: '绘制' }],
+    ['合并', { Hant: '合併', Hans: '合并' }],
     ['了解', { Hant: '了解', Hans: '了解' }]
   ];
 
@@ -1129,14 +1229,24 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
     const prof = shards.profiles_and_code.profiles[profId];
     const script = prof.script;
     const glyphStd = prof.glyph_standard;
+    const fbChain = Array.isArray(prof.fallback_chain) ? prof.fallback_chain : [profId];
 
     let stage = working;
     const phraseTokens = [];
     for (const [srcPhrase, targetMap] of phraseRules) {
-      if (stage.includes(srcPhrase) && targetMap[profId]) {
+      let targetVal = targetMap[profId];
+      if (!targetVal) {
+        for (const fb of fbChain) {
+          if (targetMap[fb]) {
+            targetVal = targetMap[fb];
+            break;
+          }
+        }
+      }
+      if (stage.includes(srcPhrase) && targetVal) {
         const ptok = `__ZH_PHRASE_${phraseTokens.length}__`;
         stage = stage.replaceAll(srcPhrase, ptok);
-        phraseTokens.push([ptok, targetMap[profId]]);
+        phraseTokens.push([ptok, targetVal]);
       }
     }
 
@@ -1179,7 +1289,8 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
       stage = stage.replaceAll('「', '“').replaceAll('」', '”');
     }
 
-    for (const item of protectedSpans) {
+    for (let i = protectedSpans.length - 1; i >= 0; i--) {
+      const item = protectedSpans[i];
       let val;
       if (item.type === 'placeholder') {
         val = item.original;
@@ -1201,8 +1312,8 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
     source: sourceText,
     standard,
     preserved_carveouts: protectedSpans
-      .filter((p) => p.type !== 'placeholder')
-      .map((p) => ({ span: p.original, type: p.type })),
+      .filter((p) => !p.hideFromSummary)
+      .map((p) => ({ span: p.display, type: p.type })),
     localizations: outputs
   };
 }
@@ -1211,22 +1322,28 @@ export function localizeText(sourceText, targetProfiles, standardArg = 'ui', sha
  * Look up official statutory, org, toponym, and regional lexicon terms offline.
  * Supports both exact and partial substring search for interactive UI lookup.
  */
-export function lookupTerms(query, standardArg = 'official', shards) {
+export function lookupTerms(query, standardArg = 'official', shards, { includeAllWhenEmpty = false } = {}) {
   const standard = ['ui', 'commercial', 'platform'].includes(String(standardArg).toLowerCase())
     ? 'ui'
     : 'official';
   const qNorm = String(query || '').trim().toLowerCase();
-  if (!qNorm) return [];
+  if (!qNorm && !includeAllWhenEmpty) return [];
 
   const exact = [];
   const partial = [];
 
   for (const entry of shards.official.terms) {
+    const extraForms = [
+      ...Object.values(entry.ui_overrides || {}),
+      ...Object.values(entry.alternates || {}).flat(),
+      ...Object.values(entry.forbidden_by_profile || {}).flat()
+    ];
     const names = [
       entry.english.toLowerCase(),
       entry.id.toLowerCase(),
       ...(entry.aliases || []).map((a) => a.toLowerCase()),
-      ...Object.values(entry.translations || {}).map((v) => v.toLowerCase())
+      ...Object.values(entry.translations || {}).map((v) => v.toLowerCase()),
+      ...extraForms.map((v) => String(v).toLowerCase())
     ];
     const trans = { ...entry.translations };
     if (standard === 'ui' && entry.ui_overrides) {
@@ -1241,7 +1358,9 @@ export function lookupTerms(query, standardArg = 'official', shards) {
       alternates: entry.alternates || {},
       notes: entry.notes || ''
     };
-    if (names.includes(qNorm)) {
+    if (!qNorm) {
+      partial.push(item);
+    } else if (names.includes(qNorm)) {
       exact.push(item);
     } else if (names.some((n) => n.includes(qNorm))) {
       partial.push(item);
@@ -1249,10 +1368,12 @@ export function lookupTerms(query, standardArg = 'official', shards) {
   }
 
   for (const entry of shards.lexicon.entries) {
+    const extraForms = Object.values(entry.forbidden_by_profile || {}).flat();
     const names = [
       entry.english.toLowerCase(),
       entry.id.toLowerCase(),
-      ...Object.values(entry.variants || {}).map((v) => v.toLowerCase())
+      ...Object.values(entry.variants || {}).map((v) => v.toLowerCase()),
+      ...extraForms.map((v) => String(v).toLowerCase())
     ];
     const item = {
       matched_id: entry.id,
@@ -1263,7 +1384,9 @@ export function lookupTerms(query, standardArg = 'official', shards) {
       alternates: {},
       notes: entry.notes || ''
     };
-    if (names.includes(qNorm)) {
+    if (!qNorm) {
+      partial.push(item);
+    } else if (names.includes(qNorm)) {
       exact.push(item);
     } else if (names.some((n) => n.includes(qNorm))) {
       partial.push(item);
@@ -1274,12 +1397,17 @@ export function lookupTerms(query, standardArg = 'official', shards) {
 }
 
 /**
- * Extract the primary actionable replacement when a suggestion lists alternatives like "他／她／它".
+ * Extract the primary actionable replacement when a suggestion lists alternatives like "他／她／它",
+ * while preserving compound terms containing ASCII '/' such as "國家/地區".
  */
 export function getPrimarySuggestion(suggestion) {
   if (!suggestion) return '';
-  const parts = String(suggestion).split(/[／/]/).map((s) => s.trim()).filter(Boolean);
-  return parts[0] || suggestion;
+  const raw = String(suggestion).trim();
+  if (raw.includes('國家/地區') || raw.includes('国家/地区')) {
+    return raw;
+  }
+  const parts = raw.split('／').map((s) => s.trim()).filter(Boolean);
+  return parts[0] || raw;
 }
 
 /**
@@ -1310,9 +1438,10 @@ export function applyFix(text, finding, chosenReplacement = null) {
     return text;
   }
   if (text.slice(finding.start, finding.end) !== finding.found) {
-    // Text drifted; fallback to first occurrence near start
-    const nearby = text.indexOf(finding.found, Math.max(0, finding.start - 16));
-    if (nearby === -1) return text;
+    // Text drifted; fallback only to a nearby occurrence within ±16 code units
+    const minPos = Math.max(0, finding.start - 16);
+    const nearby = text.indexOf(finding.found, minPos);
+    if (nearby === -1 || nearby > finding.start + 16) return text;
     return text.slice(0, nearby) + replacement + text.slice(nearby + finding.found.length);
   }
   return text.slice(0, finding.start) + replacement + text.slice(finding.end);

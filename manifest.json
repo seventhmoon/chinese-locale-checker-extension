@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "default_locale": "en",
   "description": "__MSG_extDescription__",
   "icons": {
@@ -54,7 +54,10 @@
     {
       "resources": [
         "core/zh-audit-engine.js",
+        "core/script-char-map.js",
         "core/shards-loader.js",
+        "core/i18n.js",
+        "core/issue-report.js",
         "data/profiles_and_code.json",
         "data/orthography_and_glyphs.json",
         "data/cantonese.json",
